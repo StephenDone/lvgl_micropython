@@ -16,7 +16,8 @@
 //   Two buffers give tear-free double buffering. Works with LVGL's FULL
 //   render mode (every update redraws the whole screen) and DIRECT (only
 //   the changed areas are redrawn; LVGL copies them to the other buffer
-//   after the swap).
+//   after the swap). A third buffer (unrotated only) gives triple buffering:
+//   LVGL renders the next update while the last one waits for its swap.
 // - Smaller buffers (partial, e.g. the display framework's default of 1/10
 //   screen): LVGL renders areas into its own buffers and each flushed area is
 //   copied into the panel's single frame buffer (by the CPU, or rotated by the
@@ -110,6 +111,15 @@
 
         dpi_panel_t *dpi_panel = __containerof(panel, dpi_panel_t, base);
         mp_lcd_dsi_bus_obj_t *self = (mp_lcd_dsi_bus_obj_t *)user_ctx;
+
+        if (self->triple) {
+            // flush-ready was reported when the buffer was queued; only note
+            // that the queued buffer is now the one scanned out
+            if (self->swap_pending && dsi_buf_in_fb(self, dpi_panel->fbs[dpi_panel->cur_fb_index], self->pending_buf)) {
+                self->swap_pending = false;
+            }
+            return false;
+        }
 
         if (!self->trans_done && dsi_buf_in_fb(self, dpi_panel->fbs[dpi_panel->cur_fb_index], self->transmitting_buf)) {
             if (self->callback != mp_const_none && mp_obj_is_callable(self->callback)) {
@@ -289,6 +299,14 @@
         }
 
         self->partial = self->buffer_size != full_frame_size;
+        self->triple = self->view3 != NULL;
+
+        if (self->triple && (self->partial || self->rotation != 0)) {
+            mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("a third frame buffer works only unrotated, with screen-sized buffers"));
+            return LCD_ERR_INVALID_ARG;
+        }
+        self->swap_pending = false;
+        self->pending_buf = NULL;
 
         if (self->partial) {
             // the panel scans out one frame buffer of its own, areas are copied in
@@ -388,7 +406,8 @@
 
         dpi_panel_t *dpi_panel = __containerof((esp_lcd_panel_t *)self->panel_handle, dpi_panel_t, base);
         self->panel_fbs[0] = dpi_panel->fbs[0];
-        self->panel_fbs[1] = self->panel_config.num_fbs == 2 ? dpi_panel->fbs[1] : NULL;
+        self->panel_fbs[1] = self->panel_config.num_fbs >= 2 ? dpi_panel->fbs[1] : NULL;
+        self->panel_fbs[2] = self->panel_config.num_fbs == 3 ? dpi_panel->fbs[2] : NULL;
 
         if (self->rotation == 0 && !self->partial) {
             // Point the buffers handed out by allocate_framebuffer() at the DPI
@@ -402,6 +421,12 @@
                 heap_caps_free(self->view2->items);
                 self->view2->items = (void *)self->panel_fbs[1];
                 self->view2->len = self->buffer_size;
+            }
+
+            if (self->view3 != NULL) {
+                heap_caps_free(self->view3->items);
+                self->view3->items = (void *)self->panel_fbs[2];
+                self->view3->len = self->buffer_size;
             }
         } else if (self->rotation != 0) {
             #if SOC_PPA_SUPPORTED
@@ -453,6 +478,12 @@
                 self->view2->len = 0;
                 self->view2 = NULL;
             }
+            if (self->view3 != NULL) {
+                heap_caps_free(self->view3->items);
+                self->view3->items = NULL;
+                self->view3->len = 0;
+                self->view3 = NULL;
+            }
         }
 
         if (self->panel_handle != NULL) {
@@ -465,6 +496,8 @@
             self->panel_started = false;
             self->panel_fbs[0] = NULL;
             self->panel_fbs[1] = NULL;
+            self->panel_fbs[2] = NULL;
+            self->swap_pending = false;
 
             // zero copy: the frame buffers went with the panel; rotated or
             // partial: LVGL's buffers are our own allocations
@@ -484,6 +517,12 @@
                 self->view2->items = NULL;
                 self->view2->len = 0;
                 self->view2 = NULL;
+            }
+            if (self->view3 != NULL) {
+                // only ever zero copy (unrotated, screen-sized)
+                self->view3->items = NULL;
+                self->view3->len = 0;
+                self->view3 = NULL;
             }
         }
 
@@ -590,20 +629,28 @@
             array_buf->items = NULL;
             array_buf->len = 0;
             self->view1 = self->view2;
-            self->view2 = NULL;
+            self->view2 = self->view3;
+            self->view3 = NULL;
             LCD_DEBUG_PRINT("dsi_free_framebuffer(self, buf=1)\n")
         } else if (array_buf == self->view2) {
             heap_caps_free(item_buf);
             array_buf->items = NULL;
             array_buf->len = 0;
-            self->view2 = NULL;
+            self->view2 = self->view3;
+            self->view3 = NULL;
             LCD_DEBUG_PRINT("dsi_free_framebuffer(self, buf=2)\n")
+        } else if (array_buf == self->view3) {
+            heap_caps_free(item_buf);
+            array_buf->items = NULL;
+            array_buf->len = 0;
+            self->view3 = NULL;
+            LCD_DEBUG_PRINT("dsi_free_framebuffer(self, buf=3)\n")
         } else {
             mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("No matching buffer found"));
             return mp_const_none;
         }
 
-        self->panel_config.num_fbs = self->view1 == NULL ? 0 : (self->view2 == NULL ? 1 : 2);
+        self->panel_config.num_fbs = self->view1 == NULL ? 0 : (self->view2 == NULL ? 1 : (self->view3 == NULL ? 2 : 3));
 
         return mp_const_none;
     }
@@ -620,8 +667,8 @@
             return mp_const_none;
         }
 
-        if (self->view1 != NULL && self->view2 != NULL) {
-            mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("There is a maximum of 2 frame buffers allowed"));
+        if (self->view3 != NULL) {
+            mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("There is a maximum of 3 frame buffers allowed"));
             return mp_const_none;
         }
 
@@ -648,9 +695,12 @@
             self->buffer_flags = caps;
             self->view1 = view;
             self->panel_config.num_fbs = 1;
-        } else {
+        } else if (self->view2 == NULL) {
             self->view2 = view;
             self->panel_config.num_fbs = 2;
+        } else {
+            self->view3 = view;
+            self->panel_config.num_fbs = 3;
         }
 
         return MP_OBJ_FROM_PTR(view);
@@ -851,6 +901,46 @@
             // pixels are in the back buffer, LVGL can carry on with the next
             // area right away. The buffer is shown after the last area.
             self->trans_done = true;
+
+            if (self->callback != mp_const_none && mp_obj_is_callable(self->callback)) {
+                mp_call_function_n_kw(self->callback, 0, 0, NULL);
+            }
+            return LCD_OK;
+        }
+
+        if (self->triple) {
+            // Triple buffering: wait only while the previous update is still
+            // queued (the DPI driver holds one pending buffer), then queue
+            // this one and report flush-ready at once. LVGL goes on to render
+            // into the third buffer, which is neither scanned out nor queued.
+            int64_t deadline = esp_timer_get_time() + 100000;
+            while (self->swap_pending) {
+                if (esp_timer_get_time() > deadline) {
+                    break;
+                }
+            }
+
+            self->pending_buf = color;
+            self->swap_pending = true;
+
+            // whole buffer, for the reasons given below
+            ret = esp_lcd_panel_draw_bitmap(
+                self->panel_handle,
+                0,
+                0,
+                (int)self->panel_config.video_timing.h_size,
+                (int)self->panel_config.video_timing.v_size,
+                color
+            );
+
+            if (ret != 0) {
+                self->swap_pending = false;
+                mp_raise_msg_varg(&mp_type_ValueError, MP_ERROR_TEXT("%d(esp_lcd_panel_draw_bitmap)"), ret);
+                return ret;
+            }
+
+            self->trans_done = true;
+            self->transmitting_buf = NULL;
 
             if (self->callback != mp_const_none && mp_obj_is_callable(self->callback)) {
                 mp_call_function_n_kw(self->callback, 0, 0, NULL);

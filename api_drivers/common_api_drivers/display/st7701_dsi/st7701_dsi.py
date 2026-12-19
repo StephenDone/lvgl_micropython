@@ -32,7 +32,9 @@ class ST7701_DSI(display_driver_framework.DisplayDriver):
         choice for screen-sized buffers, the default) redraws the whole
         screen on every update; lv.DISPLAY_RENDER_MODE.DIRECT redraws only
         the changed areas and LVGL copies them to the other buffer after
-        each swap;
+        each swap. A third buffer (frame_buffer3, unrotated only) gives
+        triple buffering: LVGL renders the next update while the last one
+        waits for the panel's next frame;
       - frame_buffer1=None: the display framework's default (two buffers of
         1/10 screen, partial rendering); the bus copies each area into the
         panel's own frame buffer. Less memory, a copy per area, can tear.
@@ -73,6 +75,7 @@ class ST7701_DSI(display_driver_framework.DisplayDriver):
         color_space=lv.COLOR_FORMAT.RGB565,
         rotation=lv.DISPLAY_ROTATION._0,
         render_mode=None,
+        frame_buffer3=None,
     ):
         self.panel_id = None
         self._fixed_rotation = rotation
@@ -98,6 +101,17 @@ class ST7701_DSI(display_driver_framework.DisplayDriver):
             _param_bits=8,
             _init_bus=True,  # creates the DSI bus, the DBI command IO and the DPI panel
         )
+
+        if frame_buffer3 is not None:
+            # LVGL takes the third buffer as a draw buffer of its own; keep a
+            # reference, LVGL only stores the pointer
+            if frame_buffer2 is None:
+                raise ValueError('frame_buffer3 needs frame_buffer1 and frame_buffer2')
+            stride = display_width * lv.color_format_get_size(color_space)
+            self._draw_buf3 = lv.draw_buf_t()
+            self._draw_buf3.init(display_width, display_height, color_space, stride,
+                                 frame_buffer3, len(frame_buffer3))
+            self._disp_drv.set_3rd_draw_buffer(self._draw_buf3)
 
         if render_mode is not None:
             # Before anything is rendered: in DIRECT mode both buffers start

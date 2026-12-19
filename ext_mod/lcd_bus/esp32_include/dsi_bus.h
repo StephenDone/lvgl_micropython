@@ -56,6 +56,14 @@
 
             uint32_t buffer_size;
             bool partial;  // LVGL buffers smaller than the screen: areas are copied into the panel
+
+            // triple buffering (a third screen-sized buffer, unrotated): the
+            // last flush queues its buffer for the next frame and returns at
+            // once; swap_pending stays set until the panel scans pending_buf
+            mp_obj_array_t *view3;
+            bool triple;
+            volatile bool swap_pending;
+            void *pending_buf;
             void *transmitting_buf;
             bool panel_started;
 
@@ -70,7 +78,7 @@
             uint8_t bpp;
             uint32_t lvgl_width;
             uint32_t lvgl_height;
-            uint8_t *panel_fbs[2];
+            uint8_t *panel_fbs[3];
             uint8_t back_fb_index;
             uint32_t fb_size_aligned;
         #if SOC_PPA_SUPPORTED
