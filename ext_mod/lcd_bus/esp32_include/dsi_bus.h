@@ -1,6 +1,7 @@
 // Copyright (c) 2024 - 2025 Kevin G. Schlosser
 // MIPI-DSI support: Copyright (c) 2026 Bitcoin3us and Thomas Farstrike
 // (MicroPythonOS, github.com/MicroPythonOS/lvgl_micropython)
+// Copyright (c) 2026 Stephen Done
 
 
 #ifndef _ESP32_DSI_BUS_H_
@@ -78,6 +79,9 @@
         } mp_lcd_dsi_bus_obj_t;
 
         extern const mp_obj_type_t mp_lcd_dsi_bus_type;
+
+        // releases the DSI bus on soft reset (called from the esp32 port's main.c)
+        extern void mp_lcd_dsi_bus_deinit_all(void);
 
     #endif /* SOC_MIPI_DSI_SUPPORTED */
 #endif /* _ESP32_DSI_BUS_H_ */

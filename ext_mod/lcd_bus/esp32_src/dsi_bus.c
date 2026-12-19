@@ -1,6 +1,7 @@
 // Copyright (c) 2024 - 2025 Kevin G. Schlosser
 // MIPI-DSI support: Copyright (c) 2026 Bitcoin3us and Thomas Farstrike
 // (MicroPythonOS, github.com/MicroPythonOS/lvgl_micropython)
+// Copyright (c) 2026 Stephen Done
 
 // MIPI-DSI bus (video mode) on top of ESP-IDF's esp_lcd MIPI DSI driver.
 //
@@ -154,10 +155,21 @@
             args
         );
 
+        // one DSI bus at a time: the previous one must have released the hardware
+        mp_obj_t active = MP_STATE_VM(lcd_dsi_bus_active);
+        if (active != MP_OBJ_NULL) {
+            mp_lcd_dsi_bus_obj_t *prev = (mp_lcd_dsi_bus_obj_t *)MP_OBJ_TO_PTR(active);
+            if (prev->bus_handle != NULL || prev->phy_ldo_handle != NULL || prev->view1 != NULL) {
+                mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("a DSIBus is already in use: deinit() it or soft reset first"));
+                return mp_const_none;
+            }
+        }
+
         // create new object
         mp_lcd_dsi_bus_obj_t *self = m_new_obj(mp_lcd_dsi_bus_obj_t);
         memset(self, 0, sizeof(mp_lcd_dsi_bus_obj_t));
         self->base.type = &mp_lcd_dsi_bus_type;
+        MP_STATE_VM(lcd_dsi_bus_active) = MP_OBJ_FROM_PTR(self);
 
         self->callback = mp_const_none;
 
@@ -396,17 +408,32 @@
     }
 
 
-    mp_lcd_err_t dsi_del(mp_obj_t obj)
+    // Releases everything the bus holds in ESP-IDF. Never raises, so it can
+    // run on soft reset; on failure *failed names the call that failed.
+    static esp_err_t dsi_teardown(mp_lcd_dsi_bus_obj_t *self, const char **failed)
     {
-        LCD_DEBUG_PRINT("dsi_del(self)\n")
+        esp_err_t ret;
 
-        mp_lcd_dsi_bus_obj_t *self = (mp_lcd_dsi_bus_obj_t *)obj;
-        mp_lcd_err_t ret;
+        if (self->panel_handle == NULL) {
+            // never initialized: free the interim buffers of allocate_framebuffer()
+            if (self->view1 != NULL) {
+                heap_caps_free(self->view1->items);
+                self->view1->items = NULL;
+                self->view1->len = 0;
+                self->view1 = NULL;
+            }
+            if (self->view2 != NULL) {
+                heap_caps_free(self->view2->items);
+                self->view2->items = NULL;
+                self->view2->len = 0;
+                self->view2 = NULL;
+            }
+        }
 
         if (self->panel_handle != NULL) {
             ret = esp_lcd_panel_del(self->panel_handle);
             if (ret != 0) {
-                mp_raise_msg_varg(&mp_type_ValueError, MP_ERROR_TEXT("%d(esp_lcd_panel_del)"), ret);
+                *failed = "esp_lcd_panel_del";
                 return ret;
             }
             self->panel_handle = NULL;
@@ -443,7 +470,7 @@
         if (self->panel_io_handle.panel_io != NULL) {
             ret = esp_lcd_panel_io_del(self->panel_io_handle.panel_io);
             if (ret != 0) {
-                mp_raise_msg_varg(&mp_type_ValueError, MP_ERROR_TEXT("%d(esp_lcd_panel_io_del)"), ret);
+                *failed = "esp_lcd_panel_io_del";
                 return ret;
             }
             self->panel_io_handle.panel_io = NULL;
@@ -452,7 +479,7 @@
         if (self->bus_handle != NULL) {
             ret = esp_lcd_del_dsi_bus(self->bus_handle);
             if (ret != 0) {
-                mp_raise_msg_varg(&mp_type_ValueError, MP_ERROR_TEXT("%d(esp_lcd_del_dsi_bus)"), ret);
+                *failed = "esp_lcd_del_dsi_bus";
                 return ret;
             }
             self->bus_handle = NULL;
@@ -463,8 +490,48 @@
             self->phy_ldo_handle = NULL;
         }
 
-        return LCD_OK;
+        if (MP_STATE_VM(lcd_dsi_bus_active) == MP_OBJ_FROM_PTR(self)) {
+            MP_STATE_VM(lcd_dsi_bus_active) = MP_OBJ_NULL;
+        }
+
+        return ESP_OK;
     }
+
+
+    mp_lcd_err_t dsi_del(mp_obj_t obj)
+    {
+        LCD_DEBUG_PRINT("dsi_del(self)\n")
+
+        const char *failed = "";
+        esp_err_t ret = dsi_teardown((mp_lcd_dsi_bus_obj_t *)obj, &failed);
+
+        if (ret != ESP_OK) {
+            mp_raise_msg_varg(&mp_type_ValueError, MP_ERROR_TEXT("%d(%s)"), ret, failed);
+        }
+        return ret;
+    }
+
+
+    // Called from the esp32 port's soft_reset_exit (injected by builder/esp32.py),
+    // before the heap is swept: the DSI bus, the PHY LDO and the DPI panel with
+    // its frame buffers live in ESP-IDF, not on the MicroPython heap, and would
+    // otherwise stay claimed, so the next DSIBus() after a soft reset failed.
+    void mp_lcd_dsi_bus_deinit_all(void)
+    {
+        mp_obj_t active = MP_STATE_VM(lcd_dsi_bus_active);
+        MP_STATE_VM(lcd_dsi_bus_active) = MP_OBJ_NULL;
+
+        if (active != MP_OBJ_NULL) {
+            const char *failed = "";
+            esp_err_t ret = dsi_teardown((mp_lcd_dsi_bus_obj_t *)MP_OBJ_TO_PTR(active), &failed);
+            if (ret != ESP_OK) {
+                mp_printf(&mp_plat_print, "DSIBus: soft reset cleanup failed: %d(%s)\n", ret, failed);
+            }
+        }
+    }
+
+    // keeps the bus that owns the ESP-IDF resources reachable for the GC
+    MP_REGISTER_ROOT_POINTER(mp_obj_t lcd_dsi_bus_active);
 
 
     mp_lcd_err_t dsi_get_lane_count(mp_obj_t obj, uint8_t *lane_count)

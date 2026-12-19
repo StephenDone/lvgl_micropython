@@ -1414,7 +1414,37 @@ def update_main():
             ]),
             1
         )
-        write_file(MAIN_PATH, data)
+
+    # MIPI-DSI (ESP32-P4): release the DSI bus, its PHY LDO and the DPI
+    # panel's frame buffers on soft reset, before LVGL's state is dropped.
+    # They are ESP-IDF resources, so without this the next lcd_bus.DSIBus()
+    # after Ctrl-D / mpremote run finds DSI bus 0 still claimed.
+    if 'mp_lcd_dsi_bus_deinit_all' not in data:
+        data = data.replace(
+            'extern void mp_lv_deinit_gc(void);',
+            '\n'.join([
+                '#include "soc/soc_caps.h"',
+                '#if SOC_MIPI_DSI_SUPPORTED',
+                'extern void mp_lcd_dsi_bus_deinit_all(void);',
+                '#endif',
+                'extern void mp_lv_deinit_gc(void);'
+            ]),
+            1
+        )
+        data = data.replace(
+            'soft_reset_exit:\n',
+            '\n'.join([
+                'soft_reset_exit:',
+                '',
+                '    #if SOC_MIPI_DSI_SUPPORTED',
+                '    mp_lcd_dsi_bus_deinit_all();',
+                '    #endif',
+                ''
+            ]),
+            1
+        )
+
+    write_file(MAIN_PATH, data)
 
 
 def build_sdkconfig(*args):
