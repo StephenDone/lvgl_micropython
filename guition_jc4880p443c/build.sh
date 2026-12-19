@@ -18,6 +18,8 @@ ROOT="$(dirname "$HERE")"
 IDF_PATH="${IDF_PATH:-$HOME/esp-idf}"
 
 cd "$ROOT"
+# lib/lvgl comes from a fork of LVGL (.gitmodules); sync clones made before
+git submodule sync --quiet lib/lvgl
 git submodule update --init --depth 50 lib/micropython lib/lvgl lib/pycparser
 
 # --- ESP-IDF ---------------------------------------------------------------

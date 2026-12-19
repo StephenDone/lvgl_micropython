@@ -47,8 +47,11 @@ The branch starts at upstream `main` (`d2d2646`, June 2026). The commits come in
 18. **DSIBus:** LVGL's DIRECT render mode.
 19. **DSIBus:** the last flush of an update returns only after the buffer swap. This fixes corruption in FULL mode.
 20. **DSIBus:** triple buffering.
+21. **This folder:** board file, build script, demo and tests (version 1, tag `guition-p4-v1`).
 
-**This folder** comes last.
+**Performance:**
+
+22. **lvgl:** `lib/lvgl` now points at a fork of LVGL 9.4.0 ([StephenDone/lvgl](https://github.com/StephenDone/lvgl), branch `guition-p4`), which fixes the ESP32-P4's PPA fill unit. `lv_conf.h` turns the unit on for chips with a PPA, so large opaque fills, such as screen backgrounds, are done by the PPA instead of the CPU.
 
 ## Building
 
@@ -61,7 +64,7 @@ bash lvgl_micropython/guition_jc4880p443c/build.sh
 
 Keep the checkout on the Linux filesystem. Under `/mnt/c` the build is many times slower.
 
-build.sh fetches the `lib/micropython`, `lib/lvgl` and `lib/pycparser` submodules, sources ESP-IDF, runs `make.py`, and copies the results into `firmware/` in this folder:
+build.sh fetches the `lib/micropython`, `lib/lvgl` and `lib/pycparser` submodules (`lib/lvgl` from the LVGL fork; build.sh also updates the URL in a clone made before the switch), sources ESP-IDF, runs `make.py`, and copies the results into `firmware/` in this folder:
 
 ```
 python3 make.py esp32 \
@@ -188,5 +191,6 @@ lvgl_micropython can describe a board in a TOML file (`make.py --toml=...`, see 
 - lvgl_micropython: Kevin Schlosser and contributors, https://github.com/lvgl-micropython/lvgl_micropython
 - DSIBus, the flush-ready callback, the task_handler fixes and the RISC-V frozen-code fix: Bitcoin3us and Thomas Farstrike, in MicroPythonOS's fork, https://github.com/MicroPythonOS/lvgl_micropython
 - st7701_dsi driver: adapted from MicroPythonOS
+- LVGL PPA fill fixes: in the LVGL fork, https://github.com/StephenDone/lvgl (branch `guition-p4`)
 - Guition panel register values and timing: ESPHome's `JC4880P443` model, https://github.com/esphome/esphome/blob/dev/esphome/components/mipi_dsi/models/guition.py (MIT licence)
 - Waveshare panel register values (type 1): Waveshare's ESP32-P4-WIFI6-Touch-LCD-4.3 BSP, as used by MicroPythonOS

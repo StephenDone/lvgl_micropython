@@ -229,6 +229,21 @@ extern void *mp_lv_roots;
     #define LV_USE_DRAW_SW_COMPLEX_GRADIENTS    0
 #endif
 
+/* Use Espressif's PPA (Pixel Processing Accelerator) on the chips that have
+ * one (ESP32-P4) for fills of large opaque rectangles without rounded
+ * corners. Hidden from the binding generator, which cannot parse the
+ * ESP-IDF headers the PPA draw unit includes. This tests for sdkconfig.h,
+ * not ESP_PLATFORM: the esp32 port also compiles LVGL for the final link
+ * without ESP_PLATFORM defined, and those are the objects that are used. */
+#if !defined(PYCPARSER) && defined(__has_include)
+    #if __has_include("sdkconfig.h")
+        #include "sdkconfig.h"
+        #if CONFIG_SOC_PPA_SUPPORTED
+            #define LV_USE_PPA 1
+        #endif
+    #endif
+#endif
+
 /* Use NXP's VG-Lite GPU on iMX RTxxx platforms. */
 #define LV_USE_DRAW_VGLITE 0
 
