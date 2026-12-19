@@ -5,14 +5,24 @@
 
 // MIPI-DSI bus (video mode) on top of ESP-IDF's esp_lcd MIPI DSI driver.
 //
-// Unlike the SPI/I80/RGB buses this bus owns no pixel transfer of its own: the
-// DPI panel driver in ESP-IDF allocates screen-sized frame buffers in PSRAM
-// and its DMA scans them out to the panel continuously. The memoryviews
-// handed out by allocate_framebuffer() are pointed at those frame buffers when
-// the bus is initialized, so LVGL renders straight into them and a flush only
-// has to write the CPU cache back and, when the flush is the last one of an
-// update, swap the buffer being scanned out. Panel commands (DCS) travel over
-// the same link through the DBI panel IO (tx_param / rx_param).
+// The DPI panel driver in ESP-IDF allocates screen-sized frame buffers in
+// PSRAM and its DMA scans them out to the panel continuously. Two ways of
+// feeding it, picked by the size of the buffers from allocate_framebuffer():
+//
+// - Screen-sized buffers (zero copy): the memoryviews are pointed at the DPI
+//   panel's own frame buffers when the bus is initialized, so LVGL renders
+//   straight into them (FULL render mode) and a flush only has to write the
+//   CPU cache back and, when the flush is the last one of an update, swap the
+//   buffer being scanned out at the next frame. Two buffers give tear-free
+//   double buffering.
+// - Smaller buffers (partial, e.g. the display framework's default of 1/10
+//   screen): LVGL renders areas into its own buffers and each flushed area is
+//   copied into the panel's single frame buffer (by the CPU, or rotated by the
+//   PPA). Uses less memory, costs a copy per area, and as the frame buffer is
+//   scanned out while it is written, fast changes can tear.
+//
+// Panel commands (DCS) travel over the same link through the DBI panel IO
+// (tx_param / rx_param).
 
 // local includes
 #include "lcd_types.h"
@@ -261,8 +271,8 @@
                 return LCD_ERR_INVALID_ARG;
         }
 
-        // The DPI panel refreshes straight from the frame buffers, so they have
-        // to hold the whole screen; partial (strip) buffers cannot work here.
+        // Screen-sized buffers become the DPI panel's own frame buffers (zero
+        // copy); smaller ones stay LVGL's and every area is copied (partial).
         uint32_t full_frame_size = (uint32_t)width * (uint32_t)height * (uint32_t)bpp / 8;
 
         if (self->view1 == NULL) {
@@ -270,9 +280,16 @@
             return LCD_ERR_INVALID_ARG;
         }
 
-        if (self->buffer_size != full_frame_size) {
-            mp_raise_msg_varg(&mp_type_ValueError, MP_ERROR_TEXT("DSIBus needs screen sized frame buffers (%lu bytes, got %lu)"), full_frame_size, self->buffer_size);
+        if (self->buffer_size > full_frame_size) {
+            mp_raise_msg_varg(&mp_type_ValueError, MP_ERROR_TEXT("DSIBus frame buffers are larger than the screen (%lu bytes, max %lu)"), self->buffer_size, full_frame_size);
             return LCD_ERR_INVALID_ARG;
+        }
+
+        self->partial = self->buffer_size != full_frame_size;
+
+        if (self->partial) {
+            // the panel scans out one frame buffer of its own, areas are copied in
+            self->panel_config.num_fbs = 1;
         }
 
         // LVGL renders in the frame buffers' own byte order; nothing here to swap.
@@ -292,9 +309,11 @@
                 mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("rotation works with 16 and 24 bits per pixel, not 18"));
                 return LCD_ERR_INVALID_ARG;
             }
-            // the rotated frame goes into the panel's back buffer while the
-            // front one is scanned out, whatever LVGL's own buffering is
-            self->panel_config.num_fbs = 2;
+            if (!self->partial) {
+                // the rotated frame goes into the panel's back buffer while the
+                // front one is scanned out, whatever LVGL's own buffering is
+                self->panel_config.num_fbs = 2;
+            }
         }
 
         self->panel_config.video_timing.h_size = (uint32_t)width;
@@ -368,7 +387,7 @@
         self->panel_fbs[0] = dpi_panel->fbs[0];
         self->panel_fbs[1] = self->panel_config.num_fbs == 2 ? dpi_panel->fbs[1] : NULL;
 
-        if (self->rotation == 0) {
+        if (self->rotation == 0 && !self->partial) {
             // Point the buffers handed out by allocate_framebuffer() at the DPI
             // panel's frame buffers and drop the interim allocations: LVGL
             // renders straight into what the panel scans out.
@@ -381,10 +400,11 @@
                 self->view2->items = (void *)self->panel_fbs[1];
                 self->view2->len = self->buffer_size;
             }
-        } else {
+        } else if (self->rotation != 0) {
             #if SOC_PPA_SUPPORTED
             // LVGL keeps its own (logical, rotated) buffers; each finished
-            // update is rotated into the panel's back buffer by the PPA.
+            // update (partial: each area) is rotated into the panel's (back)
+            // buffer by the PPA.
             ppa_client_config_t ppa_cfg = {
                 .oper_type = PPA_OPERATION_SRM,
                 .max_pending_trans_num = 1,
@@ -398,9 +418,11 @@
 
             uint32_t line = dsi_cache_line_size();
             self->fb_size_aligned = (full_frame_size + line - 1) / line * line;
-            self->back_fb_index = 1;
+            self->back_fb_index = self->partial ? 0 : 1;
             #endif
         }
+        // partial and unrotated: LVGL's buffers stay as allocated, the DPI
+        // driver's draw_bitmap copies each area into its frame buffer
 
         LCD_DEBUG_PRINT("fb1=%p fb2=%p rotation=%d\n", self->view1->items, self->view2 != NULL ? self->view2->items : NULL, self->rotation)
 
@@ -441,9 +463,11 @@
             self->panel_fbs[0] = NULL;
             self->panel_fbs[1] = NULL;
 
-            // unrotated: the frame buffers went with the panel; rotated: they are ours
+            // zero copy: the frame buffers went with the panel; rotated or
+            // partial: LVGL's buffers are our own allocations
+            bool own_buffers = self->rotation != 0 || self->partial;
             if (self->view1 != NULL) {
-                if (self->rotation != 0) {
+                if (own_buffers) {
                     heap_caps_free(self->view1->items);
                 }
                 self->view1->items = NULL;
@@ -451,7 +475,7 @@
                 self->view1 = NULL;
             }
             if (self->view2 != NULL) {
-                if (self->rotation != 0) {
+                if (own_buffers) {
                     heap_caps_free(self->view2->items);
                 }
                 self->view2->items = NULL;
@@ -656,6 +680,81 @@
                 return ret;
             }
             self->panel_started = true;
+        }
+
+        if (self->partial) {
+            // LVGL areas are inclusive
+            int w = x_end - x_start + 1;
+            int h = y_end - y_start + 1;
+
+            #if SOC_PPA_SUPPORTED
+            if (self->rotation != 0) {
+                // Rotate this area into its place in the panel's frame buffer.
+                // The PPA turns counter-clockwise, as LVGL's rotation does; for
+                // a logical picture W x H a pixel (x, y) lands at
+                //    90: (y, W-1-x)   180: (W-1-x, H-1-y)   270: (H-1-y, x)
+                int lw = (int)self->lvgl_width;
+                int lh = (int)self->lvgl_height;
+                ppa_srm_color_mode_t cm = self->bpp == 16 ? PPA_SRM_COLOR_MODE_RGB565 : PPA_SRM_COLOR_MODE_RGB888;
+
+                ppa_srm_oper_config_t op = { 0 };
+                op.in.buffer = color;
+                op.in.pic_w = w;
+                op.in.pic_h = h;
+                op.in.block_w = w;
+                op.in.block_h = h;
+                op.in.block_offset_x = 0;
+                op.in.block_offset_y = 0;
+                op.in.srm_cm = cm;
+                op.out.buffer = self->panel_fbs[0];
+                op.out.buffer_size = self->fb_size_aligned;
+                op.out.pic_w = self->panel_config.video_timing.h_size;
+                op.out.pic_h = self->panel_config.video_timing.v_size;
+                if (self->rotation == 90) {
+                    op.out.block_offset_x = y_start;
+                    op.out.block_offset_y = lw - 1 - x_end;
+                    op.rotation_angle = PPA_SRM_ROTATION_ANGLE_90;
+                } else if (self->rotation == 180) {
+                    op.out.block_offset_x = lw - 1 - x_end;
+                    op.out.block_offset_y = lh - 1 - y_end;
+                    op.rotation_angle = PPA_SRM_ROTATION_ANGLE_180;
+                } else {
+                    op.out.block_offset_x = lh - 1 - y_end;
+                    op.out.block_offset_y = x_start;
+                    op.rotation_angle = PPA_SRM_ROTATION_ANGLE_270;
+                }
+                op.out.srm_cm = cm;
+                op.scale_x = 1.0f;
+                op.scale_y = 1.0f;
+                op.mode = PPA_TRANS_MODE_BLOCKING;
+
+                ret = ppa_do_scale_rotate_mirror(self->ppa_client, &op);
+
+                if (ret != 0) {
+                    mp_raise_msg_varg(&mp_type_ValueError, MP_ERROR_TEXT("%d(ppa_do_scale_rotate_mirror)"), ret);
+                    return ret;
+                }
+            } else
+            #endif
+            {
+                // not one of the panel's frame buffers: the DPI driver copies
+                // the area into its frame buffer and writes the cache back
+                ret = esp_lcd_panel_draw_bitmap(self->panel_handle, x_start, y_start, x_start + w, y_start + h, color);
+
+                if (ret != 0) {
+                    mp_raise_msg_varg(&mp_type_ValueError, MP_ERROR_TEXT("%d(esp_lcd_panel_draw_bitmap)"), ret);
+                    return ret;
+                }
+            }
+
+            // the area has been copied, LVGL's buffer is free again
+            self->trans_done = true;
+            self->transmitting_buf = NULL;
+
+            if (self->callback != mp_const_none && mp_obj_is_callable(self->callback)) {
+                mp_call_function_n_kw(self->callback, 0, 0, NULL);
+            }
+            return LCD_OK;
         }
 
         #if SOC_PPA_SUPPORTED

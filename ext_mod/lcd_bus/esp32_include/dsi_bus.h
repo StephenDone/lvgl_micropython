@@ -55,6 +55,7 @@
             esp_lcd_dpi_panel_config_t panel_config;
 
             uint32_t buffer_size;
+            bool partial;  // LVGL buffers smaller than the screen: areas are copied into the panel
             void *transmitting_buf;
             bool panel_started;
 

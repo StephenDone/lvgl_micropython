@@ -22,10 +22,16 @@ _RDDID = const(0x04)  # Read Display ID
 class ST7701_DSI(display_driver_framework.DisplayDriver):
     """ST7701(S) over MIPI-DSI in video mode (lcd_bus.DSIBus).
 
-    The DSI bus owns screen-sized frame buffers that LVGL renders into
-    directly and the SoC's DPI DMA scans out continuously, so unlike the
-    SPI/I80 panels there is no window addressing (CASET/RASET/RAMWR) and no
-    per-flush pixel transfer. This driver brings the panel up: hardware
+    The SoC's DPI DMA scans a frame buffer out continuously, so unlike the
+    SPI/I80 panels there is no window addressing (CASET/RASET/RAMWR).
+    Frame buffers:
+      - two screen-sized buffers from data_bus.allocate_framebuffer():
+        LVGL renders straight into the panel's frame buffers (zero copy,
+        tear-free double buffering; 2 x 768000 bytes at 480x800 RGB565);
+      - frame_buffer1=None: the display framework's default (two buffers of
+        1/10 screen, partial rendering); the bus copies each area into the
+        panel's own frame buffer. Less memory, a copy per area, can tear.
+    This driver brings the panel up: hardware
     reset, then the DCS register setup over the same DSI link. The bus starts
     the video stream on the first flush, after that setup.
 
@@ -50,7 +56,7 @@ class ST7701_DSI(display_driver_framework.DisplayDriver):
         data_bus,
         display_width,
         display_height,
-        frame_buffer1,
+        frame_buffer1=None,
         frame_buffer2=None,
         reset_pin=None,
         reset_state=STATE_LOW,
