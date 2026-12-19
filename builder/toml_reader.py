@@ -109,7 +109,7 @@ class TOMLObject(metaclass=TOMLMeta):
         if self.name in io_expanders:
             return self.name
 
-        if self.name in ('I80Bus', 'SPIBus', 'I2CBus', 'RGBBus'):
+        if self.name in ('I80Bus', 'SPIBus', 'I2CBus', 'RGBBus', 'DSIBus'):
             return 'lcd_bus.' + self.name
 
         if self.parent is None:
