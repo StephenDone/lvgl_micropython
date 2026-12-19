@@ -33,6 +33,11 @@ fi
 # BOARD_VARIANT=C6_WIFI  Wi-Fi/BLE via the ESP32-C6 over SDIO (esp-hosted
 #                        2.7.0; the C6 must run the same version)
 # --flash-size=16        the module has 16 MB
+# --partition-size       a fixed app partition (0x37A000, about 100 KB more than
+#                        the firmware needs) instead of make.py fitting it to the
+#                        binary: every change of its size moves the filesystem
+#                        behind it, which wipes it. A build that outgrows it fails
+#                        with "app partition is too small"; raise it then.
 # DISPLAY, INDEV         freeze the st7701_dsi and gt911 drivers
 # FROZEN_MANIFEST        freezes the board file (manifest.py)
 # CONFIG_* (as MicroPythonOS's P4 build; needed for the MIPI-DSI scan-out):
@@ -42,6 +47,7 @@ fi
 python3 make.py esp32 \
     BOARD=ESP32_GENERIC_P4 BOARD_VARIANT=C6_WIFI \
     --flash-size=16 \
+    --partition-size=$((0x37A000)) \
     DISPLAY=st7701_dsi INDEV=gt911 \
     FROZEN_MANIFEST="$HERE/manifest.py" \
     CONFIG_IDF_EXPERIMENTAL_FEATURES=y \

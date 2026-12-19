@@ -54,6 +54,7 @@ The branch starts at upstream `main` (`d2d2646`, June 2026). The commits come in
 22. **lvgl:** `lib/lvgl` now points at a fork of LVGL 9.4.0 ([StephenDone/lvgl](https://github.com/StephenDone/lvgl), branch `guition-p4`), which fixes the ESP32-P4's PPA fill unit. `lv_conf.h` turns the unit on for chips with a PPA, so large opaque fills, such as screen backgrounds, are done by the PPA instead of the CPU.
 23. **lvgl:** LVGL renders with two software draw threads, one per core, on dual-core ESP-IDF chips (`LV_OS_FREERTOS`, `LV_DRAW_SW_DRAW_UNIT_CNT` 2). A busy 480x800 screen draws in 22 ms instead of 34. The threads run at the priority of MicroPython's task: at LVGL's default, higher priority, all the drawing ended up on one thread. Allocations made by the threads go to the C heap, not MicroPython's, and a soft reset stops the threads. The LVGL fork gains a fix so that the PPA does not fill while a draw thread is drawing into the same layer: that left stripes of stale pixels.
 24. **DSIBus:** a panel refresh counter and frame-swap log, to measure frame pacing at the panel instead of inferring it from LVGL's render times. `get_refresh_count()` returns the number of refreshes, the `ticks_us` time of the latest one, and the number of frames flushed. `refresh_log(n)` logs the next `n` buffer swaps, and `refresh_log()` returns them.
+25. **This folder:** build.sh uses a fixed app partition, so firmware updates keep the filesystem.
 
 ## Building
 
@@ -72,6 +73,7 @@ build.sh fetches the `lib/micropython`, `lib/lvgl` and `lib/pycparser` submodule
 python3 make.py esp32 \
     BOARD=ESP32_GENERIC_P4 BOARD_VARIANT=C6_WIFI \
     --flash-size=16 \
+    --partition-size=$((0x37A000)) \
     DISPLAY=st7701_dsi INDEV=gt911 \
     FROZEN_MANIFEST=guition_jc4880p443c/manifest.py \
     CONFIG_IDF_EXPERIMENTAL_FEATURES=y \
@@ -84,12 +86,13 @@ python3 make.py esp32 \
 |---|---|
 | `BOARD=ESP32_GENERIC_P4 BOARD_VARIANT=C6_WIFI` | Wi-Fi and Bluetooth through the C6 over SDIO, using esp-hosted 2.7.0 |
 | `--flash-size=16` | The module has 16 MB of flash. `make.py` makes one app partition and a FAT `vfs` partition that fills the rest. |
+| `--partition-size` | A fixed app partition of 0x37A000 bytes, about 100 KB more than the firmware needs. Without it, `make.py` fits the partition to the app, and every change in size moves the filesystem behind it, which wipes the filesystem. A build that outgrows the partition fails with "app partition is too small"; raise the size then. |
 | `DISPLAY=st7701_dsi INDEV=gt911` | Freezes the display and touch drivers |
 | `FROZEN_MANIFEST` | Freezes the board file |
 | `CONFIG_SPIRAM_SPEED_200M`, `CONFIG_IDF_EXPERIMENTAL_FEATURES` | The DPI DMA reads 480x800 RGB565 from PSRAM continuously (about 46 MB/s at 60 Hz). PSRAM at the default 20 MHz cannot keep up. ESP-IDF 5.5 marks 200 MHz as experimental, so the experimental option must be on too. |
 | `CONFIG_CACHE_L2_CACHE_256KB`, `CONFIG_CACHE_L2_CACHE_LINE_128B` | The same cache setup as Espressif's and Waveshare's P4 display examples |
 
-During every build, `make.py` reports `FAILED: ... app_check_size` once. This is normal: it finds the app partition too small, resizes it and builds again. The build has worked if build.sh ends with "Firmware copied to ...".
+The build has worked if build.sh ends with "Firmware copied to ...".
 
 The build patches `lib/micropython` (the `update_*` steps in `builder/esp32.py`), so that submodule shows as modified afterwards. This happens on every lvgl_micropython build.
 
@@ -106,7 +109,7 @@ python -m esptool --chip esp32p4 --port COM10 -b 921600 write-flash 0x0 lvgl_mic
 
 The merged image holds the bootloader, the partition table and the app. On first boot MicroPython formats the `vfs` partition. The REPL is on both USB ports; the P4's USB-Serial/JTAG port is the one that showed up as COM10 here.
 
-To update without erasing, write only the merged image. The filesystem survives only if the partition table is unchanged. `make.py` sizes the app partition to fit the app, so when the app grows past it the `vfs` partition moves and is formatted on the next boot. Compare `firmware/partitions.csv` with the previous build's, and copy your files to the board again if it changed.
+To update without erasing, write only the merged image. The app partition has a fixed size, so the filesystem is kept. Coming from firmware with a different partition table, such as version 1 of this branch, the `vfs` partition moves and is formatted on the next boot; copy your files to the board again then.
 
 ## Using it
 
