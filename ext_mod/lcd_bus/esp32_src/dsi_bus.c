@@ -50,6 +50,7 @@
     #include "esp_lcd_panel_interface.h"
     #include "esp_lcd_panel_io.h"
     #include "esp_heap_caps.h"
+    #include "esp_timer.h"
     #include "hal/lcd_types.h"
     #include "esp_lcd_mipi_dsi.h"
     #include "esp_ldo_regulator.h"
@@ -891,6 +892,22 @@
         // (dsi_bus_refresh_done_cb); with no callback registered the generic
         // tx_color method busy-waits on trans_done.
         self->transmitting_buf = color;
+
+        // Wait for the swap before returning. The buffer this one replaces is
+        // still scanned out until the next frame boundary, and in FULL mode
+        // LVGL starts rendering the next update into it as soon as this flush
+        // returns (it waits for flush-ready only before its next flush, not
+        // before rendering): the panel would show parts of two updates,
+        // cycling in and out as LVGL's timer drifts against the 60 Hz frame.
+        // Espressif's esp_lvgl_port waits for vsync in its flush callback the
+        // same way. At most one frame (about 17 ms); the timeout only guards
+        // against a stopped video stream.
+        int64_t deadline = esp_timer_get_time() + 100000;
+        while (!*(volatile bool *)&self->trans_done) {
+            if (esp_timer_get_time() > deadline) {
+                break;
+            }
+        }
 
         return LCD_OK;
     }
