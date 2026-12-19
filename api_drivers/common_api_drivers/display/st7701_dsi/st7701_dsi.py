@@ -27,7 +27,12 @@ class ST7701_DSI(display_driver_framework.DisplayDriver):
     Frame buffers:
       - two screen-sized buffers from data_bus.allocate_framebuffer():
         LVGL renders straight into the panel's frame buffers (zero copy,
-        tear-free double buffering; 2 x 768000 bytes at 480x800 RGB565);
+        tear-free double buffering; 2 x 768000 bytes at 480x800 RGB565).
+        render_mode picks how: lv.DISPLAY_RENDER_MODE.FULL (the framework's
+        choice for screen-sized buffers, the default) redraws the whole
+        screen on every update; lv.DISPLAY_RENDER_MODE.DIRECT redraws only
+        the changed areas and LVGL copies them to the other buffer after
+        each swap;
       - frame_buffer1=None: the display framework's default (two buffers of
         1/10 screen, partial rendering); the bus copies each area into the
         panel's own frame buffer. Less memory, a copy per area, can tear.
@@ -67,6 +72,7 @@ class ST7701_DSI(display_driver_framework.DisplayDriver):
         color_byte_order=BYTE_ORDER_RGB,
         color_space=lv.COLOR_FORMAT.RGB565,
         rotation=lv.DISPLAY_ROTATION._0,
+        render_mode=None,
     ):
         self.panel_id = None
         self._fixed_rotation = rotation
@@ -92,6 +98,16 @@ class ST7701_DSI(display_driver_framework.DisplayDriver):
             _param_bits=8,
             _init_bus=True,  # creates the DSI bus, the DBI command IO and the DPI panel
         )
+
+        if render_mode is not None:
+            # Before anything is rendered: in DIRECT mode both buffers start
+            # from the first full-screen update.
+            if (
+                render_mode != lv.DISPLAY_RENDER_MODE.PARTIAL and  # NOQA
+                len(self._frame_buffer1) != display_width * display_height * lv.color_format_get_size(color_space)
+            ):
+                raise ValueError('FULL and DIRECT render modes need screen-sized frame buffers')
+            self._disp_drv.set_render_mode(render_mode)
 
         if rotation != lv.DISPLAY_ROTATION._0:
             # LVGL works in the rotated (logical) resolution from now on; the

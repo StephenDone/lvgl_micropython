@@ -11,10 +11,12 @@
 //
 // - Screen-sized buffers (zero copy): the memoryviews are pointed at the DPI
 //   panel's own frame buffers when the bus is initialized, so LVGL renders
-//   straight into them (FULL render mode) and a flush only has to write the
-//   CPU cache back and, when the flush is the last one of an update, swap the
-//   buffer being scanned out at the next frame. Two buffers give tear-free
-//   double buffering.
+//   straight into them and the last flush of an update only has to write the
+//   CPU cache back and swap the buffer being scanned out at the next frame.
+//   Two buffers give tear-free double buffering. Works with LVGL's FULL
+//   render mode (every update redraws the whole screen) and DIRECT (only
+//   the changed areas are redrawn; LVGL copies them to the other buffer
+//   after the swap).
 // - Smaller buffers (partial, e.g. the display framework's default of 1/10
 //   screen): LVGL renders areas into its own buffers and each flushed area is
 //   copied into the panel's single frame buffer (by the CPU, or rotated by the
@@ -841,20 +843,42 @@
         }
         #endif
 
+        // LVGL renders into the panel's frame buffer itself (FULL or DIRECT
+        // render mode); color is the start of that buffer in both modes.
+        if (!last_update) {
+            // One of several areas of the same update (DIRECT mode): the
+            // pixels are in the back buffer, LVGL can carry on with the next
+            // area right away. The buffer is shown after the last area.
+            self->trans_done = true;
+
+            if (self->callback != mp_const_none && mp_obj_is_callable(self->callback)) {
+                mp_call_function_n_kw(self->callback, 0, 0, NULL);
+            }
+            return LCD_OK;
+        }
+
         self->trans_done = false;
         self->transmitting_buf = NULL;
 
-        // LVGL renders into the frame buffer itself, so for the DPI panel this
-        // is a cache write-back of the touched lines plus, if the buffer is
-        // not the one being scanned out, a swap at the next frame boundary.
-        // LVGL areas are inclusive, esp_lcd_panel_draw_bitmap() wants
-        // exclusive end coordinates.
+        // Last area: write the CPU cache of the whole buffer back and swap to
+        // it at the next frame boundary. The whole buffer, not just the area:
+        // in DIRECT mode LVGL also updated it outside the flushed areas (it
+        // copies the previous frame's areas over before rendering, without a
+        // flush) and earlier areas of this update have not been written back.
+        // The DPI driver takes a pointer into one of its frame buffers as
+        // "already in place": it writes back rows y_start..y_end of that
+        // buffer and makes it the one scanned out from the next frame on.
+        LCD_UNUSED(x_start);
+        LCD_UNUSED(y_start);
+        LCD_UNUSED(x_end);
+        LCD_UNUSED(y_end);
+
         ret = esp_lcd_panel_draw_bitmap(
             self->panel_handle,
-            x_start,
-            y_start,
-            x_end + 1,
-            y_end + 1,
+            0,
+            0,
+            (int)self->panel_config.video_timing.h_size,
+            (int)self->panel_config.video_timing.v_size,
             color
         );
 
@@ -863,21 +887,10 @@
             return ret;
         }
 
-        if (!last_update) {
-            // One of several areas of the same update: the pixels are in the
-            // frame buffer, LVGL can carry on with the next area right away.
-            // Only the last area waits for the panel to pick the buffer up.
-            self->trans_done = true;
-
-            if (self->callback != mp_const_none && mp_obj_is_callable(self->callback)) {
-                mp_call_function_n_kw(self->callback, 0, 0, NULL);
-            }
-        } else {
-            // Completion is reported from the refresh-done interrupt
-            // (dsi_bus_refresh_done_cb); with no callback registered the
-            // generic tx_color method busy-waits on trans_done.
-            self->transmitting_buf = color;
-        }
+        // Completion is reported from the refresh-done interrupt
+        // (dsi_bus_refresh_done_cb); with no callback registered the generic
+        // tx_color method busy-waits on trans_done.
+        self->transmitting_buf = color;
 
         return LCD_OK;
     }
