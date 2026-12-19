@@ -16,7 +16,7 @@ This folder holds:
 | [manifest.py](manifest.py) | Freezes the board file into the firmware |
 | [guition_jc4880p443c.py](guition_jc4880p443c.py) | Board file: display, touch and backlight setup |
 | [demo.py](demo.py) | Test screen: a button, a slider, the last touch position, and a spinner |
-| [tests/](tests/) | Tearing test (`tear.py`), update benchmark (`bench.py`), and frame-time profile (`prof.py`) |
+| [tests/](tests/) | Tearing test (`tear.py`), update benchmark (`bench.py`), frame-time profile (`prof.py`), and animation smoothness measured at the panel (`jitter.py`) |
 
 ## Changes from upstream
 
@@ -53,6 +53,7 @@ The branch starts at upstream `main` (`d2d2646`, June 2026). The commits come in
 
 22. **lvgl:** `lib/lvgl` now points at a fork of LVGL 9.4.0 ([StephenDone/lvgl](https://github.com/StephenDone/lvgl), branch `guition-p4`), which fixes the ESP32-P4's PPA fill unit. `lv_conf.h` turns the unit on for chips with a PPA, so large opaque fills, such as screen backgrounds, are done by the PPA instead of the CPU.
 23. **lvgl:** LVGL renders with two software draw threads, one per core, on dual-core ESP-IDF chips (`LV_OS_FREERTOS`, `LV_DRAW_SW_DRAW_UNIT_CNT` 2). A busy 480x800 screen draws in 22 ms instead of 34. The threads run at the priority of MicroPython's task: at LVGL's default, higher priority, all the drawing ended up on one thread. Allocations made by the threads go to the C heap, not MicroPython's, and a soft reset stops the threads. The LVGL fork gains a fix so that the PPA does not fill while a draw thread is drawing into the same layer: that left stripes of stale pixels.
+24. **DSIBus:** a panel refresh counter and frame-swap log, to measure frame pacing at the panel instead of inferring it from LVGL's render times. `get_refresh_count()` returns the number of refreshes, the `ticks_us` time of the latest one, and the number of frames flushed. `refresh_log(n)` logs the next `n` buffer swaps, and `refresh_log()` returns them.
 
 ## Building
 

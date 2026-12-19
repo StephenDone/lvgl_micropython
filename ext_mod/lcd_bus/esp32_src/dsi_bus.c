@@ -38,6 +38,7 @@
 #include "py/runtime.h"
 #include "py/objarray.h"
 #include "py/binary.h"
+#include "py/smallint.h"
 
 // stdlib includes
 #include <string.h>
@@ -102,6 +103,22 @@
     }
 
 
+    // Numbers a frame about to be queued for scan-out: buf is in one of the
+    // panel's frame buffers. The refresh interrupt logs the number when the
+    // panel starts showing that buffer.
+    static void dsi_note_frame(mp_lcd_dsi_bus_obj_t *self, const void *buf)
+    {
+        uint32_t seq = self->frame_seq + 1;
+        self->frame_seq = seq;
+        for (int i = 0; i < 3; i++) {
+            if (dsi_buf_in_fb(self, self->panel_fbs[i], buf)) {
+                self->fb_seq[i] = seq;
+                return;
+            }
+        }
+    }
+
+
     // Runs from the DPI panel's end-of-frame interrupt: the DMA has just
     // restarted its scan-out from fbs[cur_fb_index]. Once that is the buffer
     // LVGL last flushed, the other buffer is free to be drawn into.
@@ -111,6 +128,25 @@
 
         dpi_panel_t *dpi_panel = __containerof(panel, dpi_panel_t, base);
         mp_lcd_dsi_bus_obj_t *self = (mp_lcd_dsi_bus_obj_t *)user_ctx;
+
+        // refresh counter, and the swap log when the panel moves to another
+        // buffer: this refresh is the first to show the frame in it
+        int64_t now = esp_timer_get_time();
+        uint32_t refresh = self->refresh_count + 1;
+        self->refresh_count = refresh;
+        self->last_refresh_us = now;
+        int idx = dpi_panel->cur_fb_index;
+        if (idx != self->scan_fb_index) {
+            self->scan_fb_index = idx;
+            dsi_swap_log_t *log = self->swap_log;
+            uint32_t n = self->swap_log_n;
+            if (log != NULL && n < self->swap_log_size) {
+                log[n].t_us = now;
+                log[n].seq = idx < 3 ? self->fb_seq[idx] : 0;
+                log[n].refresh = refresh;
+                self->swap_log_n = n + 1;
+            }
+        }
 
         if (self->triple) {
             // flush-ready was reported when the buffer was queued; only note
@@ -307,6 +343,11 @@
         }
         self->swap_pending = false;
         self->pending_buf = NULL;
+        self->refresh_count = 0;
+        self->last_refresh_us = 0;
+        self->frame_seq = 0;
+        memset(self->fb_seq, 0, sizeof(self->fb_seq));
+        self->scan_fb_index = -1;
 
         if (self->partial) {
             // the panel scans out one frame buffer of its own, areas are copied in
@@ -463,6 +504,12 @@
     static esp_err_t dsi_teardown(mp_lcd_dsi_bus_obj_t *self, const char **failed)
     {
         esp_err_t ret;
+
+        if (self->swap_log != NULL) {
+            dsi_swap_log_t *log = self->swap_log;
+            self->swap_log = NULL;
+            heap_caps_free(log);
+        }
 
         if (self->panel_handle == NULL) {
             // never initialized: free the interim buffers of allocate_framebuffer()
@@ -836,6 +883,7 @@
             }
 
             uint8_t *dst = self->panel_fbs[self->back_fb_index];
+            dsi_note_frame(self, dst);
             ppa_srm_color_mode_t cm = self->bpp == 16 ? PPA_SRM_COLOR_MODE_RGB565 : PPA_SRM_COLOR_MODE_RGB888;
 
             ppa_srm_oper_config_t op = { 0 };
@@ -920,6 +968,7 @@
                 }
             }
 
+            dsi_note_frame(self, color);
             self->pending_buf = color;
             self->swap_pending = true;
 
@@ -964,6 +1013,7 @@
         LCD_UNUSED(x_end);
         LCD_UNUSED(y_end);
 
+        dsi_note_frame(self, color);
         ret = esp_lcd_panel_draw_bitmap(
             self->panel_handle,
             0,
@@ -1003,12 +1053,108 @@
     }
 
 
+    // esp_timer time on MicroPython's ticks_us() clock, for time.ticks_diff()
+    static mp_obj_t dsi_ticks_us(int64_t t)
+    {
+        return MP_OBJ_NEW_SMALL_INT((mp_int_t)(t & (MICROPY_PY_TIME_TICKS_PERIOD - 1)));
+    }
+
+
+    // get_refresh_count() -> (refreshes, ticks_us of the last one, frames flushed)
+    // Refreshes are the panel's end-of-frame interrupts since the bus was
+    // initialized (about 60 a second); frames count the updates queued for
+    // scan-out (screen-sized or rotated buffers).
+    static mp_obj_t mp_lcd_dsi_bus_get_refresh_count(mp_obj_t obj)
+    {
+        mp_lcd_dsi_bus_obj_t *self = MP_OBJ_TO_PTR(obj);
+        mp_obj_t items[3] = {
+            mp_obj_new_int_from_uint(self->refresh_count),
+            dsi_ticks_us(self->last_refresh_us),
+            mp_obj_new_int_from_uint(self->frame_seq),
+        };
+        return mp_obj_new_tuple(3, items);
+    }
+
+    static MP_DEFINE_CONST_FUN_OBJ_1(mp_lcd_dsi_bus_get_refresh_count_obj, mp_lcd_dsi_bus_get_refresh_count);
+
+
+    // refresh_log(n) starts logging up to n frame swaps (any earlier log is
+    // dropped); refresh_log() stops and returns the log as a list of
+    // (ticks_us, frame, refresh): the panel refresh that first showed each
+    // frame, the frame's number (frames flushed when it was queued, see
+    // get_refresh_count) and that refresh's count. How many refreshes a frame
+    // stayed up is the difference to the next entry's refresh.
+    static mp_obj_t mp_lcd_dsi_bus_refresh_log(size_t n_args, const mp_obj_t *args)
+    {
+        mp_lcd_dsi_bus_obj_t *self = MP_OBJ_TO_PTR(args[0]);
+
+        // detach first: the refresh interrupt only writes through swap_log
+        dsi_swap_log_t *log = self->swap_log;
+        self->swap_log = NULL;
+        uint32_t n = self->swap_log_n;
+
+        if (n_args > 1) {
+            if (log != NULL) {
+                heap_caps_free(log);
+            }
+            mp_int_t size = mp_obj_get_int(args[1]);
+            if (size <= 0) {
+                mp_raise_ValueError(MP_ERROR_TEXT("log size must be positive"));
+            }
+            log = heap_caps_malloc(size * sizeof(dsi_swap_log_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            if (log == NULL) {
+                mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("no memory for the refresh log"));
+            }
+            self->swap_log_size = (uint32_t)size;
+            self->swap_log_n = 0;
+            self->swap_log = log;
+            return mp_const_none;
+        }
+
+        mp_obj_t list = mp_obj_new_list(0, NULL);
+        if (log == NULL) {
+            return list;
+        }
+        for (uint32_t i = 0; i < n && i < self->swap_log_size; i++) {
+            mp_obj_t entry[3] = {
+                dsi_ticks_us(log[i].t_us),
+                mp_obj_new_int_from_uint(log[i].seq),
+                mp_obj_new_int_from_uint(log[i].refresh),
+            };
+            mp_obj_list_append(list, mp_obj_new_tuple(3, entry));
+        }
+        heap_caps_free(log);
+        return list;
+    }
+
+    static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(mp_lcd_dsi_bus_refresh_log_obj, 1, 2, mp_lcd_dsi_bus_refresh_log);
+
+
+    // the generic bus methods (modlcd_bus.c) plus the refresh counter
+    static const mp_rom_map_elem_t mp_lcd_dsi_bus_locals_dict_table[] = {
+        { MP_ROM_QSTR(MP_QSTR_get_refresh_count),    MP_ROM_PTR(&mp_lcd_dsi_bus_get_refresh_count_obj) },
+        { MP_ROM_QSTR(MP_QSTR_refresh_log),          MP_ROM_PTR(&mp_lcd_dsi_bus_refresh_log_obj)       },
+        { MP_ROM_QSTR(MP_QSTR_get_lane_count),       MP_ROM_PTR(&mp_lcd_bus_get_lane_count_obj)       },
+        { MP_ROM_QSTR(MP_QSTR_allocate_framebuffer), MP_ROM_PTR(&mp_lcd_bus_allocate_framebuffer_obj) },
+        { MP_ROM_QSTR(MP_QSTR_free_framebuffer),     MP_ROM_PTR(&mp_lcd_bus_free_framebuffer_obj)     },
+        { MP_ROM_QSTR(MP_QSTR_register_callback),    MP_ROM_PTR(&mp_lcd_bus_register_callback_obj)    },
+        { MP_ROM_QSTR(MP_QSTR_tx_param),             MP_ROM_PTR(&mp_lcd_bus_tx_param_obj)             },
+        { MP_ROM_QSTR(MP_QSTR_tx_color),             MP_ROM_PTR(&mp_lcd_bus_tx_color_obj)             },
+        { MP_ROM_QSTR(MP_QSTR_rx_param),             MP_ROM_PTR(&mp_lcd_bus_rx_param_obj)             },
+        { MP_ROM_QSTR(MP_QSTR_init),                 MP_ROM_PTR(&mp_lcd_bus_init_obj)                 },
+        { MP_ROM_QSTR(MP_QSTR_deinit),               MP_ROM_PTR(&mp_lcd_bus_deinit_obj)               },
+        { MP_ROM_QSTR(MP_QSTR___del__),              MP_ROM_PTR(&mp_lcd_bus_deinit_obj)               },
+    };
+
+    static MP_DEFINE_CONST_DICT(mp_lcd_dsi_bus_locals_dict, mp_lcd_dsi_bus_locals_dict_table);
+
+
     MP_DEFINE_CONST_OBJ_TYPE(
         mp_lcd_dsi_bus_type,
         MP_QSTR_DSIBus,
         MP_TYPE_FLAG_NONE,
         make_new, mp_lcd_dsi_bus_make_new,
-        locals_dict, (mp_obj_dict_t *)&mp_lcd_bus_locals_dict
+        locals_dict, (mp_obj_dict_t *)&mp_lcd_dsi_bus_locals_dict
     );
 
 #endif /*SOC_MIPI_DSI_SUPPORTED*/

@@ -31,6 +31,13 @@
         #endif
 
 
+        // one entry of the swap log: the panel started showing another frame
+        typedef struct {
+            int64_t t_us;       // esp_timer time of the refresh that first shows it
+            uint32_t seq;       // the frame (frame_seq when it was flushed); 0 unknown
+            uint32_t refresh;   // refresh_count of that refresh
+        } dsi_swap_log_t;
+
         typedef struct _mp_lcd_dsi_bus_obj_t {
             // The first members mirror mp_lcd_bus_obj_t (lcd_types.h): the
             // generic bus methods cast to it.
@@ -84,6 +91,18 @@
         #if SOC_PPA_SUPPORTED
             ppa_client_handle_t ppa_client;
         #endif
+
+            // Panel refreshes and frame swaps, for measuring frame pacing at
+            // the panel (get_refresh_count, refresh_log). Screen-sized and
+            // rotated buffers only: partial mode has no swaps.
+            volatile uint32_t refresh_count;   // end-of-frame interrupts since init
+            volatile int64_t last_refresh_us;  // esp_timer time of the last one
+            volatile uint32_t frame_seq;       // frames flushed (the last area of each update)
+            uint32_t fb_seq[3];                // frame_seq of the frame in each panel buffer
+            int scan_fb_index;                 // panel buffer being scanned out, -1 unknown
+            dsi_swap_log_t *volatile swap_log; // NULL unless logging
+            uint32_t swap_log_size;
+            volatile uint32_t swap_log_n;
 
         } mp_lcd_dsi_bus_obj_t;
 
