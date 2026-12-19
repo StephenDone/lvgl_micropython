@@ -15,7 +15,7 @@ This folder holds:
 | [build.sh](build.sh) | Builds the firmware from this checkout |
 | [manifest.py](manifest.py) | Freezes the board file into the firmware |
 | [guition_jc4880p443c.py](guition_jc4880p443c.py) | Board file: display, touch and backlight setup |
-| [demo.py](demo.py) | Test screen: a button, a slider, the last touch position, and a spinner |
+| [demo.py](demo.py) | Test screen: a button, a slider, the last touch position, and a spinner, run by `board.VsyncHandler` |
 | [tests/](tests/) | Tearing test (`tear.py`), update benchmark (`bench.py`), frame-time profile (`prof.py`), and animation smoothness measured at the panel (`jitter.py`) |
 
 ## Changes from upstream
@@ -55,6 +55,7 @@ The branch starts at upstream `main` (`d2d2646`, June 2026). The commits come in
 23. **lvgl:** LVGL renders with two software draw threads, one per core, on dual-core ESP-IDF chips (`LV_OS_FREERTOS`, `LV_DRAW_SW_DRAW_UNIT_CNT` 2). A busy 480x800 screen draws in 22 ms instead of 34. The threads run at the priority of MicroPython's task: at LVGL's default, higher priority, all the drawing ended up on one thread. Allocations made by the threads go to the C heap, not MicroPython's, and a soft reset stops the threads. The LVGL fork gains a fix so that the PPA does not fill while a draw thread is drawing into the same layer: that left stripes of stale pixels.
 24. **DSIBus:** a panel refresh counter and frame-swap log, to measure frame pacing at the panel instead of inferring it from LVGL's render times. `get_refresh_count()` returns the number of refreshes, the `ticks_us` time of the latest one, and the number of frames flushed. `refresh_log(n)` logs the next `n` buffer swaps, and `refresh_log()` returns them.
 25. **This folder:** build.sh uses a fixed app partition, so firmware updates keep the filesystem.
+26. **This folder:** `board.VsyncHandler` runs LVGL once per panel refresh, and `board.init(refresh_hz=...)` sets the panel's refresh rate.
 
 ## Building
 
@@ -116,12 +117,12 @@ To update without erasing, write only the merged image. The app partition has a 
 The board file is frozen into the firmware, so `import guition_jc4880p443c` works straight away.
 
 ```python
-import lvgl as lv, task_handler
+import lvgl as lv
 import guition_jc4880p443c as board
 
 display, indev = board.init()          # portrait 480x800; rotation=90 for landscape 800x480
 lv.label(lv.screen_active()).set_text('hello')
-th = task_handler.TaskHandler(duration=2)
+h = board.VsyncHandler()               # one LVGL pass per panel refresh
 ```
 
 To run the demo:
@@ -142,12 +143,22 @@ To start it on every boot, copy it as `main.py` instead. To try changes to the b
 | `buffers` | `'full'` | `'full'`, `'direct'` or `'partial'`. See [Frame buffers](#frame-buffers). |
 | `triple` | `True` | Add a third screen-sized buffer (with `'full'` or `'direct'` at rotation 0) |
 | `refresh_ms` | `10` | Period of LVGL's display refresh timer and animation timer |
+| `refresh_hz` | `None` | The panel's refresh rate in Hz, 10 to 61. `None` keeps the native 61 Hz. See [Running LVGL](#running-lvgl). |
 
 `board.init()` runs once per boot. To run it again, soft reset first (Ctrl-D, or `mpremote soft-reset`): the soft reset releases the DSI bus. `mpremote exec` and `run` also soft-reset first, which stops a running UI. Use `mpremote resume exec ...` to talk to a running UI without stopping it.
 
-Run LVGL with `task_handler.TaskHandler(duration=2)`. LVGL's own timers then run when they are due. With the default 33 ms period, the 10 ms refresh timer would always run late.
+`refresh_ms` defaults to 10 because LVGL's default of 33 ms (`LV_DEF_REFR_PERIOD`) caps animation at 30 fps.
 
-`refresh_ms` defaults to 10 because LVGL's default of 33 ms (`LV_DEF_REFR_PERIOD`) caps animation at 30 fps. The panel refreshes at about 61 Hz.
+### Running LVGL
+
+`board.VsyncHandler()` runs LVGL once per panel refresh, in place of `task_handler.TaskHandler`. It uses the DSI bus's refresh counter. After each refresh it advances LVGL's clock by the measured time since the previous refresh, then runs one LVGL pass. So every frame starts just after a refresh, and animations move by the same amount on every refresh. LVGL runs from a timer callback between Python bytecodes, as with `TaskHandler`, so application code can call LVGL directly.
+
+A screen that LVGL cannot draw within one refresh would show some frames for one refresh and others for two, which looks like judder. There are two remedies:
+
+- **`refresh_hz`:** run the panel a little slower than the frame rate LVGL can sustain. For example, `board.init(refresh_hz=50)` leaves 20 ms per frame. The pixel clock and the visible picture timing stay the same; the board file adds blank lines to the vertical front porch.
+- **`refreshes_per_frame`:** start a frame only on every n-th refresh. For example, `VsyncHandler(refreshes_per_frame=2)` gives a steady 25 fps at 50 Hz. The setting can be changed at any time, also from LVGL callbacks, for example to 2 for a full-screen slide only. The `VsyncHandler` docstring has an example.
+
+`task_handler.TaskHandler(duration=2)` still works, but its passes drift against the panel's refreshes, so animations judder. Use a short `duration`: with the default 33 ms, the 10 ms refresh timer always runs late.
 
 ### Frame buffers
 
@@ -168,7 +179,7 @@ Rotated (90, 180 or 270), the P4's PPA rotates the picture into the panel's fram
 | Lanes, lane rate | 2 lanes, `freq=500` Mbps |
 | Pixel clock | `dpi_clock_freq=34` MHz. ESP-IDF divides 240 MHz by 7, giving 34.29 MHz. |
 | Horizontal sync pulse / back porch / front porch | 12 / 42 / 42 |
-| Vertical sync pulse / back porch / front porch | 2 / 8 / 166 (about 61 Hz refresh) |
+| Vertical sync pulse / back porch / front porch | 2 / 8 / 166 for the native 61 Hz. A lower `refresh_hz` lengthens the front porch. |
 | DSI PHY power | `phy_ldo_channel=3`, `phy_ldo_voltage_mv=2500` |
 | Panel reset | GPIO5, active low |
 | Backlight | GPIO23, active high, on/off only |

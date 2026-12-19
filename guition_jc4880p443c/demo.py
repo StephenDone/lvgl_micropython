@@ -6,7 +6,6 @@
 #   mpremote connect COM10 cp demo.py :main.py
 
 import lvgl as lv
-import task_handler
 
 import guition_jc4880p443c as board
 
@@ -75,6 +74,7 @@ def show_touch(timer):
 
 lv.timer_create(show_touch, 100, None)
 
-# Run LVGL from a 2 ms timer: the board file sets LVGL's refresh and
-# animation timers to 10 ms, and a longer period here would make them late.
-th = task_handler.TaskHandler(duration=2)
+# One LVGL pass per panel refresh (see board.VsyncHandler): smooth animation.
+# task_handler.TaskHandler(duration=2) also works, but its frames drift
+# against the panel's refreshes and animations judder.
+th = board.VsyncHandler()

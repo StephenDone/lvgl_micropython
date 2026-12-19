@@ -3,9 +3,11 @@
 # frame swap from the panel's refresh interrupt (DSIBus.refresh_log).
 #   mpremote connect COM10 cp tests/jitter.py :
 #   mpremote connect COM10 exec "import jitter; jitter.run(th=2, refr=10, anim=10)"
-# mode: 'th' (task_handler.TaskHandler, timer period th ms) or 'loop' (tight
-# loop around lv.timer_handler). One board.init per boot, so soft reset
-# between runs that change buffers or triple.
+#   mpremote connect COM10 exec "import jitter; jitter.run(mode='vsync', hz=50)"
+# mode: 'th' (task_handler.TaskHandler, timer period th ms), 'loop' (tight
+# loop around lv.timer_handler) or 'vsync' (board.VsyncHandler). hz sets the
+# panel refresh (board.init refresh_hz, None = native 61 Hz). One board.init
+# per boot, so soft reset between runs that change buffers, triple or hz.
 #
 # For every frame the panel showed:
 #   k        panel refreshes it stayed on screen (exact, from the refresh
@@ -39,8 +41,8 @@ def _stats(v):
     return m, (sum((x - m) ** 2 for x in v) / len(v)) ** 0.5
 
 
-def run(th=2, refr=10, anim=10, buffers='full', triple=True, mode='th'):
-    board.init(touch=False, buffers=buffers, triple=triple)
+def run(th=2, refr=10, anim=10, buffers='full', triple=True, mode='vsync', hz=None):
+    board.init(touch=False, buffers=buffers, triple=triple, refresh_hz=hz)
     bus = board.display._data_bus
     disp = lv.display_get_default()
     disp.get_refr_timer().set_period(refr)
@@ -97,6 +99,10 @@ def run(th=2, refr=10, anim=10, buffers='full', triple=True, mode='th'):
         h = task_handler.TaskHandler(duration=th)
         time.sleep(SECONDS)
         h.deinit()
+    elif mode == 'vsync':
+        h = board.VsyncHandler()
+        time.sleep(SECONDS)
+        h.deinit()
     else:
         start = last = time.ticks_ms()
         while time.ticks_diff(time.ticks_ms(), start) < SECONDS * 1000:
@@ -142,6 +148,6 @@ def run(th=2, refr=10, anim=10, buffers='full', triple=True, mode='th'):
     print('PANEL %-6s %-6s %-11s th %2s refr %2d anim %2d | %4.1f fps shown, %d dropped | %s | '
           'step px/refresh: ideal %.1f, mean %.1f, sd %.1f, worst off %.1f | latency ms: mean %.1f, sd %.1f, '
           '%.1f..%.1f | refresh %.2f ms'
-          % (buffers, 'triple' if triple else 'double', {'th': 'task_handler', 'loop': 'tight loop'}[mode],
+          % (buffers, 'triple' if triple else 'double', {'th': 'task_handler', 'loop': 'tight loop', 'vsync': 'vsync'}[mode],
              th if mode == 'th' else '-', refr, anim, frames / span, dropped, kstr, ideal, sm, ssd, worst,
              lm, lsd, min(lat), max(lat), period / 1000))
