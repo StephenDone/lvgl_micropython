@@ -317,7 +317,7 @@ def common_args(extra_args):
         raise RuntimeError('Board is not currently supported')
 
     if board in (
-        'UM_NANOS3', 'ESP32_GENERIC_S3', 'ESP32_GENERIC_P4'
+        'UM_NANOS3', 'ESP32_GENERIC_S3', 'ESP32_GENERIC_P4',
         'UM_TINYS3', 'UM_TINYWATCHS3'
     ):
         def_flash_size = 8
