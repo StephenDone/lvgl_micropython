@@ -52,6 +52,7 @@ The branch starts at upstream `main` (`d2d2646`, June 2026). The commits come in
 **Performance:**
 
 22. **lvgl:** `lib/lvgl` now points at a fork of LVGL 9.4.0 ([StephenDone/lvgl](https://github.com/StephenDone/lvgl), branch `guition-p4`), which fixes the ESP32-P4's PPA fill unit. `lv_conf.h` turns the unit on for chips with a PPA, so large opaque fills, such as screen backgrounds, are done by the PPA instead of the CPU.
+23. **lvgl:** LVGL renders with two software draw threads, one per core, on dual-core ESP-IDF chips (`LV_OS_FREERTOS`, `LV_DRAW_SW_DRAW_UNIT_CNT` 2). A busy 480x800 screen draws in 22 ms instead of 34. The threads run at the priority of MicroPython's task: at LVGL's default, higher priority, all the drawing ended up on one thread. Allocations made by the threads go to the C heap, not MicroPython's, and a soft reset stops the threads. The LVGL fork gains a fix so that the PPA does not fill while a draw thread is drawing into the same layer: that left stripes of stale pixels.
 
 ## Building
 
@@ -180,6 +181,10 @@ MicroPython's host never asks the C6 to start its Bluetooth controller, so BLE a
 ## Board configuration in TOML
 
 lvgl_micropython can describe a board in a TOML file (`make.py --toml=...`, see `custom_board_and_toml_examples/`) instead of a board file. The TOML reader now recognises `DSIBus`. However, a TOML file cannot keep the result of a call such as `bus.allocate_framebuffer(...)`. Without that, it can only use the framework's default (partial) buffers, not the zero-copy ones. This build uses the board file.
+
+## Known issues
+
+- Each soft reset leaks about 512 bytes of internal RAM, left over from LVGL's draw threads.
 
 ## Not covered
 

@@ -143,7 +143,39 @@ extern void *mp_lv_roots;
  * - LV_OS_WINDOWS
  * - LV_OS_MQX
  * - LV_OS_CUSTOM */
-#define LV_USE_OS   LV_OS_NONE
+
+/* ESP-IDF builds are detected by sdkconfig.h, not ESP_PLATFORM: the esp32
+ * port also compiles LVGL for the final link without ESP_PLATFORM defined,
+ * and those are the objects that are used. Hidden from the binding
+ * generator, which cannot parse the ESP-IDF headers. */
+#if !defined(PYCPARSER) && defined(__has_include)
+    #if __has_include("sdkconfig.h")
+        #include "sdkconfig.h"
+        #define LV_CONF_ESP_IDF 1
+        /* LVGL's FreeRTOS port tests ESP_PLATFORM for ESP-IDF's headers and
+         * multi-core critical sections. */
+        #ifndef ESP_PLATFORM
+            #define ESP_PLATFORM 1
+        #endif
+    #endif
+#endif
+
+/* On ESP-IDF with two cores, use FreeRTOS so that LVGL can render with two
+ * software draw threads (LV_DRAW_SW_DRAW_UNIT_CNT below), one per core.
+ * The threads are FreeRTOS tasks unknown to MicroPython; ext_mod/lvgl/
+ * mem_core.c keeps their allocations off the MicroPython heap, and the soft
+ * reset stops them (mp_lv_deinit_gc). */
+#if defined(LV_CONF_ESP_IDF) && !CONFIG_FREERTOS_UNICORE
+    #define LV_USE_OS   LV_OS_FREERTOS
+    /* The same FreeRTOS priority as MicroPython's task (1), which is pinned
+     * to one core. At LVGL's default (higher) priority a draw thread woken
+     * by that task preempts it on its own core instead of using the idle
+     * one, and the task cannot queue more work until the drawing is done:
+     * rendering ends up serial. */
+    #define LV_DRAW_THREAD_PRIO LV_THREAD_PRIO_LOW
+#else
+    #define LV_USE_OS   LV_OS_NONE
+#endif
 
 #if LV_USE_OS == LV_OS_CUSTOM
     #define LV_OS_CUSTOM_INCLUDE <stdint.h>
@@ -194,7 +226,11 @@ extern void *mp_lv_roots;
 	/* Set the number of draw unit.
      * > 1 requires an operating system enabled in `LV_USE_OS`
      * > 1 means multiply threads will render the screen in parallel */
-    #define LV_DRAW_SW_DRAW_UNIT_CNT    1
+    #if LV_USE_OS == LV_OS_FREERTOS
+        #define LV_DRAW_SW_DRAW_UNIT_CNT    2
+    #else
+        #define LV_DRAW_SW_DRAW_UNIT_CNT    1
+    #endif
 
     /* Use Arm-2D to accelerate the sw render */
     #define LV_USE_DRAW_ARM2D_SYNC      0
@@ -231,17 +267,9 @@ extern void *mp_lv_roots;
 
 /* Use Espressif's PPA (Pixel Processing Accelerator) on the chips that have
  * one (ESP32-P4) for fills of large opaque rectangles without rounded
- * corners. Hidden from the binding generator, which cannot parse the
- * ESP-IDF headers the PPA draw unit includes. This tests for sdkconfig.h,
- * not ESP_PLATFORM: the esp32 port also compiles LVGL for the final link
- * without ESP_PLATFORM defined, and those are the objects that are used. */
-#if !defined(PYCPARSER) && defined(__has_include)
-    #if __has_include("sdkconfig.h")
-        #include "sdkconfig.h"
-        #if CONFIG_SOC_PPA_SUPPORTED
-            #define LV_USE_PPA 1
-        #endif
-    #endif
+ * corners (ESP-IDF detection: see LV_CONF_ESP_IDF above). */
+#if defined(LV_CONF_ESP_IDF) && CONFIG_SOC_PPA_SUPPORTED
+    #define LV_USE_PPA 1
 #endif
 
 /* Use NXP's VG-Lite GPU on iMX RTxxx platforms. */

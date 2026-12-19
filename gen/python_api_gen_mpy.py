@@ -1648,15 +1648,29 @@ void mp_lv_init_gc()
 // heap, which is about to be wiped. Forget them so that the next lv_init()
 // (LV_GC_INIT) allocates a fresh, zeroed lv_global_t; otherwise LVGL keeps
 // using the old pointer into the re-initialized heap. lv_deinit() is not
-// called: it would run Python event callbacks during the reset, and with
-// LV_OS_NONE and only the SW renderer LVGL owns nothing outside the heap.
+// called: it would run Python event callbacks during the reset. What LVGL
+// owns outside the heap is released here: with an OS (LV_USE_OS), its draw
+// threads, which would otherwise stay blocked for good holding their stacks
+// (the next lv_init() starts new ones), and the cached images they decoded
+// onto the C heap (see ext_mod/lvgl/mem_core.c).
 // _nesting (callback depth, defined further down) is reset too: a callback
 // that raised, e.g. on a Ctrl-C, skips its decrement, and a stuck count makes
 // task_handler skip lv.task_handler() for good, across soft resets.
 static int _nesting;
 
+#if LV_USE_OS != LV_OS_NONE
+void lv_draw_deinit(void);
+#endif
+
 void mp_lv_deinit_gc(void)
 {
+#if LV_USE_OS != LV_OS_NONE
+    if (mp_lv_roots_initialized && mp_lv_roots != NULL && lv_is_initialized()) {
+        lv_image_cache_drop(NULL);
+        lv_draw_deinit();
+        lv_mutex_delete(&((lv_global_t *)mp_lv_roots)->lv_general_mutex);
+    }
+#endif
     mp_lv_roots = MP_STATE_VM(mp_lv_roots) = NULL;
     mp_lv_roots_initialized = false;
     _nesting = 0;
