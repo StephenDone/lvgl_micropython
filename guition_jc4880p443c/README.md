@@ -16,6 +16,7 @@ This folder holds:
 | [manifest.py](manifest.py) | Freezes the board file into the firmware |
 | [guition_jc4880p443c.py](guition_jc4880p443c.py) | Board file: display, touch and backlight setup |
 | [demo.py](demo.py) | Test screen: a button, a slider, the last touch position, and a spinner, run by `board.VsyncHandler` |
+| [hosted/](hosted/) | The `hosted` C module (ESP32-C6 firmware version and update), built in by build.sh |
 | [PERIPHERALS.md](PERIPHERALS.md) | Checklist of the board's peripherals: what works, how to use it, and the pins |
 | [tests/](tests/) | Test scripts; see [Tests](#tests) |
 
@@ -65,6 +66,7 @@ The branch starts at upstream `main` (`d2d2646`, June 2026). The commits come in
 29. **SDCard:** `machine.SDCard` uses the SD/MMC slot it is given; before, it always used slot 1, which on this board is the C6's Wi-Fi link. A new `ldo=` argument powers the card from one of the chip's on-chip LDO channels. Both follow upstream MicroPython.
 30. **SPI:** `machine.SPI.Bus` works on the ESP32-P4. Three fixes: the P4 gets an automatically chosen DMA channel; transfers longer than 4 bytes no longer hang; and the buses are released on soft reset, so a second `SPI.Bus()` after Ctrl-D no longer crashes.
 31. **This folder:** peripheral checklist and test scripts for the SD card, SPI, audio, Wi-Fi, header I/O and soft-reset RAM.
+32. **This folder:** the `hosted` module, built in with `USER_C_MODULE`: the C6's firmware version, and updating the C6 over the esp-hosted link. By Bitcoin3us, from MicroPythonOS.
 
 ## Building
 
@@ -86,6 +88,7 @@ python3 make.py esp32 \
     --partition-size=$((0x37A000)) \
     DISPLAY=st7701_dsi INDEV=gt911 \
     FROZEN_MANIFEST=guition_jc4880p443c/manifest.py \
+    USER_C_MODULE=$PWD/guition_jc4880p443c/hosted/micropython.cmake \
     CONFIG_IDF_EXPERIMENTAL_FEATURES=y \
     CONFIG_SPIRAM_SPEED_200M=y \
     CONFIG_CACHE_L2_CACHE_256KB=y \
@@ -99,6 +102,7 @@ python3 make.py esp32 \
 | `--partition-size` | A fixed app partition of 0x37A000 bytes, about 100 KB more than the firmware needs. Without it, `make.py` fits the partition to the app, and every change in size moves the filesystem behind it, which wipes the filesystem. A build that outgrows the partition fails with "app partition is too small"; raise the size then. |
 | `DISPLAY=st7701_dsi INDEV=gt911` | Freezes the display and touch drivers |
 | `FROZEN_MANIFEST` | Freezes the board file |
+| `USER_C_MODULE` | Builds in the `hosted` module. `make.py` writes this path into `ext_mod/esp32_components.cmake`, a tracked file; build.sh restores that file afterwards. |
 | `CONFIG_SPIRAM_SPEED_200M`, `CONFIG_IDF_EXPERIMENTAL_FEATURES` | The DPI DMA reads 480x800 RGB565 from PSRAM continuously (about 46 MB/s at 60 Hz). PSRAM at the default 20 MHz cannot keep up. ESP-IDF 5.5 marks 200 MHz as experimental, so the experimental option must be on too. |
 | `CONFIG_CACHE_L2_CACHE_256KB`, `CONFIG_CACHE_L2_CACHE_LINE_128B` | The same cache setup as Espressif's and Waveshare's P4 display examples |
 
@@ -204,6 +208,14 @@ The GT911 also answers at 0x14 with the same identity, so it is one chip at two 
 
 MicroPython's host never asks the C6 to start its Bluetooth controller, so BLE also needs C6 firmware that starts the controller at boot. Right after the first `active(True)`, a Wi-Fi scan returns an empty list; wait about 2 s first.
 
+The `hosted` module (from MicroPythonOS, in [hosted/](hosted/)) reads the versions on both sides of the link and can update the C6's firmware over it, with no wiring:
+
+| Function | What it does |
+|---|---|
+| `hosted.host_version()` | The esp-hosted version built into this firmware: `(2, 7, 0)` |
+| `hosted.coprocessor_version()` | The version the C6 reports. The link must be up: call `network.WLAN(network.STA_IF).active(True)` first, or it raises `OSError` (ESP_FAIL). |
+| `hosted.ota_begin()`, `ota_write(buf)`, `ota_end()`, `ota_activate()` | Stream a new C6 firmware image and switch to it; `ota_activate()` restarts the C6 |
+
 ## SD card
 
 The microSD slot is on the SD controller's slot 0, and the card is powered by the chip's on-chip LDO channel 4:
@@ -270,6 +282,7 @@ lvgl_micropython can describe a board in a TOML file (`make.py --toml=...`, see 
 
 - lvgl_micropython: Kevin Schlosser and contributors, https://github.com/lvgl-micropython/lvgl_micropython
 - DSIBus, the flush-ready callback, the task_handler fixes and the RISC-V frozen-code fix: Bitcoin3us and Thomas Farstrike, in MicroPythonOS's fork, https://github.com/MicroPythonOS/lvgl_micropython
+- The `hosted` module: Bitcoin3us, in MicroPythonOS, https://github.com/MicroPythonOS/MicroPythonOS (MIT licence)
 - st7701_dsi driver: adapted from MicroPythonOS
 - LVGL PPA fill fixes: in the LVGL fork, https://github.com/StephenDone/lvgl (branch `guition-p4`)
 - Guition panel register values and timing: ESPHome's `JC4880P443` model, https://github.com/esphome/esphome/blob/dev/esphome/components/mipi_dsi/models/guition.py (MIT licence)

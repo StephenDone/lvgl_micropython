@@ -9,7 +9,7 @@ What works with this firmware, peripheral by peripheral. Pins and wiring come fr
 | 3 | Touch (GT911) | Working | `board.init()` sets up the LVGL input device |
 | 4 | Wi-Fi (ESP32-C6, esp-hosted) | Working | `network.WLAN`. Needs the patched C6 firmware. Connects in 3.6 to 6.6 s, downloads at 1.5 to 2.8 MB/s on the LAN (-70 dBm) |
 | 5 | Bluetooth LE (ESP32-C6) | Working | `bluetooth.BLE`. Scan finds 16 to 18 devices in 5 s |
-| 5a | ESP32-C6 firmware version and update | To do | This firmware has no `hosted` module (MicroPythonOS had one), so the C6 version cannot be read or updated from here |
+| 5a | ESP32-C6 firmware version and update | Working | `hosted.coprocessor_version()` reads (2, 7, 0), with Wi-Fi active first. `hosted.ota_*()` can update the C6 over the link (not yet used with this firmware) |
 | 6 | microSD card | Working | `machine.SDCard(slot=0, width=4, freq=40_000_000, ldo=4)`. 4-bit at 40 MHz: read 2.1 MB/s, write 0.6 to 0.7 MB/s (32 KB writes through FAT). Never slot=1: that is the C6 link. Test: `tests/sdtest.py` |
 | 7 | Speaker (ES8311 codec, NS4150 amplifier) | Working | Tone and WAV playback (16-bit PCM, mono or stereo). MCLK from PWM on GPIO13, since this firmware's I2S has no MCLK pin. Test: `tests/audio.py` |
 | 8 | Microphone (onboard, into the ES8311) | Working | Recorded on I2S RX, data on GPIO48; mono, the same on both channels. Quiet at the default codec gain (peak about 2000 of 32767 for speech nearby). Test: `tests/audio.py` `record()` |

@@ -40,6 +40,8 @@ fi
 #                        with "app partition is too small"; raise it then.
 # DISPLAY, INDEV         freeze the st7701_dsi and gt911 drivers
 # FROZEN_MANIFEST        freezes the board file (manifest.py)
+# USER_C_MODULE          the `hosted` module (hosted/): the C6's firmware
+#                        version, and updating the C6 over the esp-hosted link
 # CONFIG_* (as MicroPythonOS's P4 build; needed for the MIPI-DSI scan-out):
 #   PSRAM at 200 MHz and the 256 KB L2 cache with 128-byte lines. The DPI
 #   DMA streams 480x800 RGB565 at ~60 Hz out of PSRAM, which the default
@@ -50,10 +52,15 @@ python3 make.py esp32 \
     --partition-size=$((0x37A000)) \
     DISPLAY=st7701_dsi INDEV=gt911 \
     FROZEN_MANIFEST="$HERE/manifest.py" \
+    USER_C_MODULE="$HERE/hosted/micropython.cmake" \
     CONFIG_IDF_EXPERIMENTAL_FEATURES=y \
     CONFIG_SPIRAM_SPEED_200M=y \
     CONFIG_CACHE_L2_CACHE_256KB=y \
     CONFIG_CACHE_L2_CACHE_LINE_128B=y
+
+# make.py writes the USER_C_MODULE path (absolute, so this machine's) into
+# ext_mod/esp32_components.cmake, a tracked file, on every build; put it back.
+git checkout -- ext_mod/esp32_components.cmake
 
 # --- collect ---------------------------------------------------------------
 BUILD_DIR="$ROOT/lib/micropython/ports/esp32/build-ESP32_GENERIC_P4-C6_WIFI"
