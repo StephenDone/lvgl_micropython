@@ -16,7 +16,8 @@ This folder holds:
 | [manifest.py](manifest.py) | Freezes the board file into the firmware |
 | [guition_jc4880p443c.py](guition_jc4880p443c.py) | Board file: display, touch and backlight setup |
 | [demo.py](demo.py) | Test screen: a button, a slider, the last touch position, and a spinner, run by `board.VsyncHandler` |
-| [tests/](tests/) | Tearing test (`tear.py`), update benchmark (`bench.py`), frame-time profile (`prof.py`), and animation smoothness measured at the panel (`jitter.py`) |
+| [PERIPHERALS.md](PERIPHERALS.md) | Checklist of the board's peripherals: what works, how to use it, and the pins |
+| [tests/](tests/) | Test scripts; see [Tests](#tests) |
 
 ## Changes from upstream
 
@@ -57,6 +58,13 @@ The branch starts at upstream `main` (`d2d2646`, June 2026). The commits come in
 25. **This folder:** build.sh uses a fixed app partition, so firmware updates keep the filesystem.
 26. **This folder:** `board.VsyncHandler` runs LVGL once per panel refresh, and `board.init(refresh_hz=...)` sets the panel's refresh rate.
 27. **This folder:** new defaults: DIRECT render mode, double buffering, 50 Hz (version 2, tag `guition-p4-v2`).
+
+**Later fixes:**
+
+28. **lvgl:** LVGL's mutexes are deleted on soft reset. Before, each soft reset lost 444 bytes of internal RAM.
+29. **SDCard:** `machine.SDCard` uses the SD/MMC slot it is given; before, it always used slot 1, which on this board is the C6's Wi-Fi link. A new `ldo=` argument powers the card from one of the chip's on-chip LDO channels. Both follow upstream MicroPython.
+30. **SPI:** `machine.SPI.Bus` works on the ESP32-P4. Three fixes: the P4 gets an automatically chosen DMA channel; transfers longer than 4 bytes no longer hang; and the buses are released on soft reset, so a second `SPI.Bus()` after Ctrl-D no longer crashes.
+31. **This folder:** peripheral checklist and test scripts for the SD card, SPI, audio, Wi-Fi, header I/O and soft-reset RAM.
 
 ## Building
 
@@ -196,14 +204,67 @@ The GT911 also answers at 0x14 with the same identity, so it is one chip at two 
 
 MicroPython's host never asks the C6 to start its Bluetooth controller, so BLE also needs C6 firmware that starts the controller at boot. Right after the first `active(True)`, a Wi-Fi scan returns an empty list; wait about 2 s first.
 
+## SD card
+
+The microSD slot is on the SD controller's slot 0, and the card is powered by the chip's on-chip LDO channel 4:
+
+```python
+import machine, os
+sd = machine.SDCard(slot=0, width=4, freq=40_000_000, ldo=4)
+os.mount(sd, '/sd')
+```
+
+Never use `slot=1`: that slot is the C6's SDIO link, and using it cuts off Wi-Fi and Bluetooth until a power cycle. 4-bit at 40 MHz reads at about 2.1 MB/s and writes at about 0.65 MB/s through the FAT filesystem.
+
+## SPI
+
+lvgl_micropython has its own SPI API: `machine.SPI.Bus` and `machine.SPI.Device`, not `machine.SPI(...)`. Hosts 1 and 2 (SPI2 and SPI3) are both free; the JP1 header has spare GPIOs for them.
+
+```python
+bus = machine.SPI.Bus(host=1, sck=51, mosi=49, miso=50)
+dev = machine.SPI.Device(spi_bus=bus, freq=10_000_000, cs=52)
+dev.write_readinto(tx, rx)
+dev.deinit()    # the last device going also releases the bus
+```
+
+## Audio
+
+The ES8311 codec is on the touch I2C bus at 0x18. The NS4150 amplifier drives the speaker connector (CN1), and the onboard microphone feeds the codec. [tests/audio.py](tests/audio.py) sets up the codec in Python and plays a tone or a WAV file, or records from the microphone. Pins: I2S MCLK 13, BCLK 12, LRCK 10, data to the codec 9, data from the codec 48, amplifier enable 11. MicroPython's `machine.I2S` cannot drive an MCLK pin on the ESP32, so the script makes MCLK with PWM at 256 times the sample rate.
+
+## Tests
+
+Copy a script to the board and run it, for example:
+
+```
+python -m mpremote connect COM10 cp tests/sdtest.py :
+python -m mpremote connect COM10 exec "import sdtest; sdtest.run()"
+```
+
+Each script's header gives its options.
+
+| Script | What it tests |
+|---|---|
+| `tear.py` | Tearing, with moving vertical edges |
+| `bench.py` | Update benchmark |
+| `prof.py` | Frame-time profile |
+| `jitter.py` | Animation smoothness, measured at the panel |
+| `leak.py` | Internal RAM across soft resets |
+| `wifi.py` | Wi-Fi scan, BLE scan, and connecting and downloading. Reads the network name and password from `wifi_config.py` on the board |
+| `sdtest.py` | SD card: mount, list, and timed 1 MB write and read-back |
+| `spi.py` | SPI loopback on both hosts; needs a jumper from JP1 pin 13 to pin 11 |
+| `header_io.py` | GPIO, UART, PWM and ADC loopback; the same jumper |
+| `board_io.py` | I2C scan, BOOT button and battery voltage |
+| `audio.py` | Tone, WAV playback and microphone recording |
+
 ## Board configuration in TOML
 
 lvgl_micropython can describe a board in a TOML file (`make.py --toml=...`, see `custom_board_and_toml_examples/`) instead of a board file. The TOML reader now recognises `DSIBus`. However, a TOML file cannot keep the result of a call such as `bus.allocate_framebuffer(...)`. Without that, it can only use the framework's default (partial) buffers, not the zero-copy ones. This build uses the board file.
 
 ## Not covered
 
-- **Audio.** There is no driver for the ES8311 codec. `machine.I2S` and `machine.I2C` are available. Pins: MCLK 13, BCLK 12, LRCK 10, DOUT 9, amplifier enable 11. The codec is on the touch I2C bus.
-- **Backlight dimming.** GPIO23 is a plain enable, so `set_backlight()` is on or off.
+- **Audio in the board file.** The ES8311 setup is in a test script ([tests/audio.py](tests/audio.py)), not yet in the board file.
+- **Backlight dimming.** GPIO23 is a plain enable, so `board.backlight()` is on or off.
+- See [PERIPHERALS.md](PERIPHERALS.md) for the peripherals not yet tested.
 
 ## Credits
 
