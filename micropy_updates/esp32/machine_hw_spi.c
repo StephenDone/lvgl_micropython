@@ -123,13 +123,23 @@ typedef struct _machine_hw_spi_obj_t {
 static mp_machine_hw_spi_bus_obj_t *machine_hw_spi_bus_objs[MICROPY_HW_SPI_MAX];
 
 
+// Called on soft reset (from main.c; the builder adds the call). The bus
+// objects live on the MicroPython heap, which the reset wipes, so they must
+// be released and forgotten here: otherwise the next SPI.Bus() on the same
+// host reads freed memory and the board crashes. Each entry is cleared before
+// its bus is released, and errors are swallowed, because nothing can catch
+// an exception at this point.
 void mp_machine_hw_spi_bus_deinit_all(void)
 {
-    for (int i=0;i<MICROPY_HW_SPI_MAX;i++) {
-        if (machine_hw_spi_bus_objs[i] != NULL) {
-            machine_hw_spi_bus_deinit_internal(machine_hw_spi_bus_objs[i]);
-            m_del_obj(mp_machine_hw_spi_bus_obj_t, machine_hw_spi_bus_objs[i]);
-            machine_hw_spi_bus_objs[i] = NULL;
+    for (int i = 0; i < MICROPY_HW_SPI_MAX; i++) {
+        mp_machine_hw_spi_bus_obj_t *bus = machine_hw_spi_bus_objs[i];
+        machine_hw_spi_bus_objs[i] = NULL;
+        if (bus != NULL) {
+            nlr_buf_t nlr;
+            if (nlr_push(&nlr) == 0) {
+                machine_hw_spi_bus_deinit_internal(bus);
+                nlr_pop();
+            }
         }
     }
 }
@@ -352,13 +362,14 @@ static void machine_hw_spi_device_transfer(mp_obj_base_t *self_in, size_t len, c
                 transaction->length = bits_remaining;
             }
 
+            // Buffer pointers, not SPI_TRANS_USE_TXDATA/RXDATA: those flags
+            // mean the data is in the 4-byte tx_data/rx_data fields, so ESP-IDF
+            // refuses a longer transaction and the wait below never returns.
             if (src != NULL) {
                 transaction->tx_buffer = src + offset;
-                transaction->flags |= SPI_TRANS_USE_TXDATA;
             }
             if (dest != NULL) {
                 transaction->rx_buffer = dest + offset;
-                transaction->flags |= SPI_TRANS_USE_RXDATA;
             }
 
             if (self->dual) {
@@ -569,7 +580,7 @@ void mp_machine_hw_spi_bus_initilize(mp_machine_hw_spi_bus_obj_t *bus)
 
     esp_err_t ret;
 
-#if CONFIG_IDF_TARGET_ESP32S2 || CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32C3 || CONFIG_IDF_TARGET_ESP32C6
+#if CONFIG_IDF_TARGET_ESP32S2 || CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32C3 || CONFIG_IDF_TARGET_ESP32C6 || CONFIG_IDF_TARGET_ESP32P4
     ret = spi_bus_initialize((spi_host_device_t)bus->host, &buscfg, SPI_DMA_CH_AUTO);
 #else
     if (bus->host == SPI2_HOST) {

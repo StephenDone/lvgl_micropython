@@ -1444,6 +1444,31 @@ def update_main():
             1
         )
 
+    # machine.SPI.Bus: release the SPI buses on soft reset. Their objects
+    # live on the MicroPython heap but are also kept in a static table, so
+    # without this the next SPI.Bus() on the same host after Ctrl-D /
+    # mpremote run reads freed memory and crashes. (The call was in the
+    # commented-out block above.)
+    if 'mp_machine_hw_spi_bus_deinit_all' not in data:
+        data = data.replace(
+            'extern void mp_lv_deinit_gc(void);',
+            '\n'.join([
+                'extern void mp_machine_hw_spi_bus_deinit_all(void);',
+                'extern void mp_lv_deinit_gc(void);'
+            ]),
+            1
+        )
+        data = data.replace(
+            'soft_reset_exit:\n',
+            '\n'.join([
+                'soft_reset_exit:',
+                '',
+                '    mp_machine_hw_spi_bus_deinit_all();',
+                ''
+            ]),
+            1
+        )
+
     write_file(MAIN_PATH, data)
 
 
