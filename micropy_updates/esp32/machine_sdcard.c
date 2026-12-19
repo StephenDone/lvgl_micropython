@@ -36,6 +36,9 @@
 
 #if SOC_SDMMC_HOST_SUPPORTED
 #include "driver/sdmmc_host.h"
+#if SOC_SDMMC_IO_POWER_EXTERNAL
+#include "sd_pwr_ctrl_by_on_chip_ldo.h"
+#endif
 #endif
 #include "driver/sdspi_host.h"
 #include "sdmmc_cmd.h"
@@ -124,6 +127,7 @@ static mp_obj_t machine_sdcard_make_new(const mp_obj_type_t *type, size_t n_args
         ARG_spi_bus,
         ARG_cs,
         ARG_freq,
+        ARG_ldo,
     };
 
     static const mp_arg_t make_new_args[] = {
@@ -140,6 +144,9 @@ static mp_obj_t machine_sdcard_make_new(const mp_obj_type_t *type, size_t n_args
         { MP_QSTR_cs,        MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = -1} },
         // freq is valid for both SPI and SDMMC interfaces
         { MP_QSTR_freq,     MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = 20000000} },
+        // ESP32-P4: the on-chip LDO channel that powers the card, as in
+        // upstream MicroPython (e.g. ldo=4 for LDO_VO4)
+        { MP_QSTR_ldo,      MP_ARG_KW_ONLY | MP_ARG_OBJ, {.u_obj = mp_const_none} },
     };
     mp_arg_val_t args[MP_ARRAY_SIZE(make_new_args)];
     mp_arg_parse_all_kw_array(n_args, n_kw, all_args, MP_ARRAY_SIZE(make_new_args),
@@ -188,9 +195,26 @@ static mp_obj_t machine_sdcard_make_new(const mp_obj_type_t *type, size_t n_args
     }
 #if SOC_SDMMC_HOST_SUPPORTED
     else {
+        if (slot_num >= SOC_SDMMC_NUM_SLOTS) {
+            mp_raise_ValueError(MP_ERROR_TEXT("SD/MMC slot must be 0 or 1"));
+        }
         sdmmc_host_t _temp_host = SDMMC_HOST_DEFAULT();
         _temp_host.max_freq_khz = freq / 1000;
+        // SDMMC_HOST_DEFAULT() selects slot 1. On the ESP32-P4, slot 1 is
+        // often the ESP32-C6 co-processor's SDIO link (esp-hosted).
+        _temp_host.slot = slot_num;
         self->host = _temp_host;
+    }
+#endif
+
+#if SOC_SDMMC_IO_POWER_EXTERNAL
+    if (args[ARG_ldo].u_obj != mp_const_none) {
+        sd_pwr_ctrl_ldo_config_t ldo_config = {
+            .ldo_chan_id = mp_obj_get_int(args[ARG_ldo].u_obj),
+        };
+        sd_pwr_ctrl_handle_t pwr_ctrl_handle = NULL;
+        check_esp_err(sd_pwr_ctrl_new_on_chip_ldo(&ldo_config, &pwr_ctrl_handle));
+        self->host.pwr_ctrl_handle = pwr_ctrl_handle;
     }
 #endif
 
@@ -283,6 +307,18 @@ static mp_obj_t machine_sdcard_make_new(const mp_obj_type_t *type, size_t n_args
 }
 
 
+// Switch off the LDO that powers the card (ldo=), after the host is released.
+static void sd_release_ldo(sdcard_card_obj_t *self) {
+#if SOC_SDMMC_IO_POWER_EXTERNAL
+    if (self->host.pwr_ctrl_handle != NULL) {
+        sd_pwr_ctrl_del_on_chip_ldo(self->host.pwr_ctrl_handle);
+        self->host.pwr_ctrl_handle = NULL;
+    }
+#else
+    (void)self;
+#endif
+}
+
 static mp_obj_t sd_deinit(mp_obj_t self_in) {
     sdcard_card_obj_t *self = self_in;
 
@@ -292,7 +328,10 @@ static mp_obj_t sd_deinit(mp_obj_t self_in) {
         if (self->sdspi_handle != -1) {
             sdspi_host_remove_device(self->sdspi_handle);
 
-            if (!self->spi_device.active) return mp_const_none;
+            if (!self->spi_device.active) {
+                sd_release_ldo(self);
+                return mp_const_none;
+            }
 
             mp_machine_hw_spi_bus_remove_device(&self->spi_device);
             self->spi_device.active = false;
@@ -308,6 +347,7 @@ static mp_obj_t sd_deinit(mp_obj_t self_in) {
 
         self->flags &= ~SDCARD_CARD_FLAGS_HOST_INIT_DONE;
     }
+    sd_release_ldo(self);
 
     return mp_const_none;
 }
