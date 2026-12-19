@@ -25,8 +25,10 @@ _PRODUCT_ID_REG = const(0x8140)
 _FIRMWARE_VERSION_REG = const(0x8144)
 _VENDOR_ID_REG = const(0x814A)
 
-_X_CORD_RES_REG = const(0x8146)
-_Y_CORD_RES_REG = const(0x8148)
+# X/Y Output Max in the configuration block: the coordinate range the
+# controller reports touches in (gt911_extension.py width/height).
+_X_CORD_RES_REG = const(0x8048)
+_Y_CORD_RES_REG = const(0x804A)
 
 I2C_ADDR = 0x5D
 BITS = 16
