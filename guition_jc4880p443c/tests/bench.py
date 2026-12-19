@@ -9,7 +9,7 @@
 #   full:  the whole screen is invalidated
 #   cost:  lv.refr_now() with the display idle before it (50 ms gap)
 #   rate:  updates back to back (includes waiting for the panel's next frame
-#          in the double-buffered modes, about 16.4 ms at 61 Hz)
+#          in the double-buffered modes, 20 ms at the board's default 50 Hz)
 
 import time
 import lvgl as lv

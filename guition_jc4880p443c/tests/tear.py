@@ -87,7 +87,7 @@ def _busy_widgets(scr, accent, name):
         _slider(scr, accent, 400, 20 + i * 20).set_pos(40, 570 + i * 40)
 
 
-def run(buffers='full', rotation=0, triple=True, vsync=True, hz=None, busy=False,
+def run(buffers='direct', rotation=0, triple=False, vsync=True, hz=50, busy=False,
         per_frame=1, slide_per_frame=None):
     display, _ = board.init(rotation=rotation, buffers=buffers, triple=triple,
                             refresh_hz=hz)

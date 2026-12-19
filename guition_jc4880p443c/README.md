@@ -56,6 +56,7 @@ The branch starts at upstream `main` (`d2d2646`, June 2026). The commits come in
 24. **DSIBus:** a panel refresh counter and frame-swap log, to measure frame pacing at the panel instead of inferring it from LVGL's render times. `get_refresh_count()` returns the number of refreshes, the `ticks_us` time of the latest one, and the number of frames flushed. `refresh_log(n)` logs the next `n` buffer swaps, and `refresh_log()` returns them.
 25. **This folder:** build.sh uses a fixed app partition, so firmware updates keep the filesystem.
 26. **This folder:** `board.VsyncHandler` runs LVGL once per panel refresh, and `board.init(refresh_hz=...)` sets the panel's refresh rate.
+27. **This folder:** new defaults: DIRECT render mode, double buffering, 50 Hz (version 2, tag `guition-p4-v2`).
 
 ## Building
 
@@ -140,10 +141,10 @@ To start it on every boot, copy it as `main.py` instead. To try changes to the b
 |---|---|---|
 | `rotation` | `0` | 0 or 180 for portrait, 90 or 270 for landscape |
 | `touch` | `True` | Set up the GT911 |
-| `buffers` | `'full'` | `'full'`, `'direct'` or `'partial'`. See [Frame buffers](#frame-buffers). |
-| `triple` | `True` | Add a third screen-sized buffer (with `'full'` or `'direct'` at rotation 0) |
+| `buffers` | `'direct'` | `'full'`, `'direct'` or `'partial'`. See [Frame buffers](#frame-buffers). |
+| `triple` | `False` | Add a third screen-sized buffer (with `'full'` or `'direct'` at rotation 0) |
 | `refresh_ms` | `10` | Period of LVGL's display refresh timer and animation timer |
-| `refresh_hz` | `None` | The panel's refresh rate in Hz, 10 to 61. `None` keeps the native 61 Hz. See [Running LVGL](#running-lvgl). |
+| `refresh_hz` | `50` | The panel's refresh rate in Hz, 10 to 61. `None` gives the native 61 Hz. See [Running LVGL](#running-lvgl). |
 
 `board.init()` runs once per boot. To run it again, soft reset first (Ctrl-D, or `mpremote soft-reset`): the soft reset releases the DSI bus. `mpremote exec` and `run` also soft-reset first, which stops a running UI. Use `mpremote resume exec ...` to talk to a running UI without stopping it.
 
@@ -155,8 +156,10 @@ To start it on every boot, copy it as `main.py` instead. To try changes to the b
 
 A screen that LVGL cannot draw within one refresh would show some frames for one refresh and others for two, which looks like judder. There are two remedies:
 
-- **`refresh_hz`:** run the panel a little slower than the frame rate LVGL can sustain. For example, `board.init(refresh_hz=50)` leaves 20 ms per frame. The pixel clock and the visible picture timing stay the same; the board file adds blank lines to the vertical front porch.
+- **`refresh_hz`:** run the panel a little slower than the frame rate LVGL can sustain. The board default of 50 Hz leaves 20 ms per frame. The pixel clock and the visible picture timing stay the same; the board file adds blank lines to the vertical front porch.
 - **`refreshes_per_frame`:** start a frame only on every n-th refresh. For example, `VsyncHandler(refreshes_per_frame=2)` gives a steady 25 fps at 50 Hz. The setting can be changed at any time, also from LVGL callbacks, for example to 2 for a full-screen slide only. The `VsyncHandler` docstring has an example.
+
+At 50 Hz, simple screens such as the demo run at 50 fps. A busy screen (4 buttons, 20 labels and 4 sliders, `tear.run(busy=True)`) sliding across the whole screen needs 2 refreshes per frame, a steady 25 fps.
 
 `task_handler.TaskHandler(duration=2)` still works, but its passes drift against the panel's refreshes, so animations judder. Use a short `duration`: with the default 33 ms, the 10 ms refresh timer always runs late.
 
@@ -164,11 +167,11 @@ A screen that LVGL cannot draw within one refresh would show some frames for one
 
 | `buffers=` | LVGL buffers | How the panel gets the picture |
 |---|---|---|
-| `'full'` (default) | 2 screen-sized buffers in PSRAM (2 x 768000 bytes), FULL render mode | At rotation 0, LVGL draws straight into the panel's frame buffers and they swap at the next frame: no copy and no tearing. Every update redraws the whole screen. |
-| `'direct'` | The same buffers, DIRECT render mode | The same as `'full'`, but LVGL redraws only the changed areas, then copies them to the other buffer after the swap |
+| `'full'` | 2 screen-sized buffers in PSRAM (2 x 768000 bytes), FULL render mode | At rotation 0, LVGL draws straight into the panel's frame buffers and they swap at the next frame: no copy and no tearing. Every update redraws the whole screen. |
+| `'direct'` (default) | The same buffers, DIRECT render mode | The same as `'full'`, but LVGL redraws only the changed areas, then copies them to the other buffer after the swap |
 | `'partial'` | The display framework's default: 2 buffers of 1/10 screen (76800 bytes each) | The panel keeps one frame buffer of its own. Each changed area is copied into it while it is being scanned out, so fast changes can tear. Uses about 0.6 MB less PSRAM, but takes internal RAM. |
 
-With `triple=True`, a third screen-sized buffer lets LVGL render the next update while the last one waits for the panel's next frame. A full-screen update takes longer than one panel frame, so with two buffers a full-screen animation reaches 30 fps at most.
+With `triple=True`, a third screen-sized buffer lets LVGL render the next update while the last one waits for the panel's next frame. A full-screen update takes longer than one panel frame, so with two buffers and TaskHandler a full-screen animation reaches 30 fps at most. It is off by default: with `VsyncHandler` pacing LVGL, double buffering is as smooth, with less latency.
 
 Rotated (90, 180 or 270), the P4's PPA rotates the picture into the panel's frame buffer: the whole frame with `'full'`/`'direct'`, or each changed area with `'partial'`. The rotation is fixed for the session, and `triple` is ignored.
 

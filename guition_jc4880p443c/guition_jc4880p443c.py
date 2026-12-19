@@ -55,11 +55,11 @@ _HTOTAL = WIDTH + _HSYNC + _HBP + _HFP                     # 576 clocks per line
 _REFRESH_HZ = _PCLK_HZ / (_HTOTAL * (HEIGHT + _VSYNC + _VBP + _VFP))  # 61.0
 
 
-def init(rotation=0, touch=True, buffers='full', triple=True, refresh_ms=10,
-         refresh_hz=None):
+def init(rotation=0, touch=True, buffers='direct', triple=False, refresh_ms=10,
+         refresh_hz=50):
     """Bring up the panel (and touch). rotation: 0/180 portrait, 90/270 landscape.
 
-    buffers (default 'full'):
+    buffers (default 'direct'):
       'full'    two screen-sized frame buffers in PSRAM (2 x 768000 bytes).
                 LVGL renders straight into what the panel scans out (no copy,
                 tear-free double buffering) and redraws the whole screen on
@@ -71,16 +71,18 @@ def init(rotation=0, touch=True, buffers='full', triple=True, refresh_ms=10,
                 buffer. Uses about 0.6 MB less PSRAM; fast changes can tear.
     triple: with 'full' or 'direct' at rotation 0, a third screen-sized
       buffer (another 768000 bytes) so LVGL renders the next update while
-      the last one waits for the panel's next frame. Ignored otherwise.
+      the last one waits for the panel's next frame. Ignored otherwise. Off
+      by default: paced by VsyncHandler, double buffering is as smooth with
+      less latency.
     refresh_ms: period of LVGL's display refresh and animation timers. Both
       default to 33 ms (LV_DEF_REFR_PERIOD), which caps animation at 30 fps;
-      the panel runs at 61 Hz.
-    refresh_hz: the panel's refresh rate; None (default) for its native
+      the panel refreshes at 50 Hz by default (refresh_hz).
+    refresh_hz: the panel's refresh rate, default 50; None for its native
       61 Hz. Lower rates add blank lines to the vertical front porch; the
       pixel clock and the active picture timing stay the same. Set it a
       little below the frame rate LVGL can sustain, so that every refresh
       gets a new frame (see VsyncHandler) instead of a mix of new and
-      repeated ones: e.g. 50 Hz leaves a pass 20 ms.
+      repeated ones; 50 Hz leaves a pass 20 ms.
 
     Returns (display, indev); indev is None when touch is off or not found.
     Call once per boot: the DSI bus can only be created again after a soft

@@ -41,7 +41,7 @@ def _stats(v):
     return m, (sum((x - m) ** 2 for x in v) / len(v)) ** 0.5
 
 
-def run(th=2, refr=10, anim=10, buffers='full', triple=True, mode='vsync', hz=None):
+def run(th=2, refr=10, anim=10, buffers='direct', triple=False, mode='vsync', hz=50):
     board.init(touch=False, buffers=buffers, triple=triple, refresh_hz=hz)
     bus = board.display._data_bus
     disp = lv.display_get_default()
