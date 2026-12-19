@@ -1634,14 +1634,32 @@ MP_REGISTER_ROOT_POINTER(void *mp_lv_roots);
 MP_REGISTER_ROOT_POINTER(void *mp_lv_user_data);
 
 void *mp_lv_roots;
+static bool mp_lv_roots_initialized = false;
 
 void mp_lv_init_gc()
 {
-    static bool mp_lv_roots_initialized = false;
     if (!mp_lv_roots_initialized) {
         mp_lv_roots = MP_STATE_VM(mp_lv_roots) = m_new0(lv_global_t, 1);
         mp_lv_roots_initialized = true;
     }
+}
+
+// Soft reset: lv_global_t and every LVGL object live on the MicroPython
+// heap, which is about to be wiped. Forget them so that the next lv_init()
+// (LV_GC_INIT) allocates a fresh, zeroed lv_global_t; otherwise LVGL keeps
+// using the old pointer into the re-initialized heap. lv_deinit() is not
+// called: it would run Python event callbacks during the reset, and with
+// LV_OS_NONE and only the SW renderer LVGL owns nothing outside the heap.
+// _nesting (callback depth, defined further down) is reset too: a callback
+// that raised, e.g. on a Ctrl-C, skips its decrement, and a stuck count makes
+// task_handler skip lv.task_handler() for good, across soft resets.
+static int _nesting;
+
+void mp_lv_deinit_gc(void)
+{
+    mp_lv_roots = MP_STATE_VM(mp_lv_roots) = NULL;
+    mp_lv_roots_initialized = false;
+    _nesting = 0;
 }
 
 #else // LV_OBJ_T

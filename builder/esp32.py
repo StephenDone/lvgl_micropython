@@ -1390,7 +1390,31 @@ def update_main():
 
     # write_file(MAIN_PATH, data)
 
-    pass
+    # Forget LVGL's global state on soft reset (mp_lv_deinit_gc() in the
+    # generated LVGL module): it lives on the MicroPython heap, which the
+    # reset wipes.
+    data = read_file('esp32', MAIN_PATH)
+
+    if 'mp_lv_deinit_gc' not in data:
+        data = data.replace(
+            '#if MICROPY_BLUETOOTH_NIMBLE',
+            '\n'.join([
+                'extern void mp_lv_deinit_gc(void);',
+                '',
+                '#if MICROPY_BLUETOOTH_NIMBLE'
+            ]),
+            1
+        )
+        data = data.replace(
+            'soft_reset_exit:',
+            '\n'.join([
+                'soft_reset_exit:',
+                '',
+                '    mp_lv_deinit_gc();'
+            ]),
+            1
+        )
+        write_file(MAIN_PATH, data)
 
 
 def build_sdkconfig(*args):
