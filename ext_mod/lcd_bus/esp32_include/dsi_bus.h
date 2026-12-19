@@ -1,4 +1,6 @@
 // Copyright (c) 2024 - 2025 Kevin G. Schlosser
+// MIPI-DSI support: Copyright (c) 2026 Bitcoin3us and Thomas Farstrike
+// (MicroPythonOS, github.com/MicroPythonOS/lvgl_micropython)
 
 
 #ifndef _ESP32_DSI_BUS_H_

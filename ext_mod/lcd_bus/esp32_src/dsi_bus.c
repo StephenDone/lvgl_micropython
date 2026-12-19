@@ -1,4 +1,6 @@
 // Copyright (c) 2024 - 2025 Kevin G. Schlosser
+// MIPI-DSI support: Copyright (c) 2026 Bitcoin3us and Thomas Farstrike
+// (MicroPythonOS, github.com/MicroPythonOS/lvgl_micropython)
 
 // MIPI-DSI bus (video mode) on top of ESP-IDF's esp_lcd MIPI DSI driver.
 //
