@@ -1281,6 +1281,56 @@ def update_mkrules():
             f.write(data.encode('utf-8'))
 
 
+def update_frozen_native_align():
+    # RISC-V (ESP32-C3/C6/H2/P4): frozen modules with native code (the
+    # @micropython.native / viper functions in lvgl_micropython's frozen
+    # drivers) fail to link. mpy-tool.py places each function's machine code
+    # in a code section with a 2-byte alignment, which the assembler does not
+    # pad there, so an array after an odd-sized one starts at an odd address;
+    # and with linker relaxation on, the 4-byte alignment that fixes this is
+    # padded with R_RISCV_ALIGN NOPs that cannot cover odd sizes ("can't
+    # relax section"). Use a 4-byte alignment, as for Xtensa, and assemble
+    # the frozen content without relaxation (it holds no relaxable code).
+    mpy_tool_path = 'lib/micropython/tools/mpy-tool.py'
+    with open(mpy_tool_path, 'rb') as f:
+        data = f.read().decode('utf-8')
+
+    xtensawin = '            MP_NATIVE_ARCH_XTENSAWIN,\n        ):'
+    if xtensawin in data:
+        data = data.replace(
+            xtensawin,
+            '            MP_NATIVE_ARCH_XTENSAWIN,\n'
+            '            MP_NATIVE_ARCH_RV32IMC,\n'
+            '            MP_NATIVE_ARCH_RV64IMC,\n        ):',
+            1
+        )
+        data = data.replace(
+            ') or MP_NATIVE_ARCH_RV32IMC <= config.native_arch <= '
+            'MP_NATIVE_ARCH_RV64IMC:',
+            '):',
+            1
+        )
+        with open(mpy_tool_path, 'wb') as f:
+            f.write(data.encode('utf-8'))
+
+    cmake_path = 'lib/micropython/ports/esp32/esp32_common.cmake'
+    with open(cmake_path, 'rb') as f:
+        data = f.read().decode('utf-8')
+
+    if '-mno-relax' not in data:
+        data = data.replace(
+            'include(${MICROPY_DIR}/py/mkrules.cmake)\n',
+            'include(${MICROPY_DIR}/py/mkrules.cmake)\n\n'
+            'if(CONFIG_IDF_TARGET_ARCH_RISCV AND MICROPY_FROZEN_CONTENT)\n'
+            '    set_source_files_properties(${MICROPY_FROZEN_CONTENT} '
+            'PROPERTIES COMPILE_OPTIONS "-mno-relax")\n'
+            'endif()\n',
+            1
+        )
+        with open(cmake_path, 'wb') as f:
+            f.write(data.encode('utf-8'))
+
+
 def update_makefile():
     data = read_file('esp32', MAKEFILE_PATH)
     data = data.replace('IDF_COMPONENT_MANAGER=0', 'IDF_COMPONENT_MANAGER=1')
@@ -1489,6 +1539,7 @@ def compile(*args):  # NOQA
     update_mpconfigboard()
     update_mpconfigport()
     update_mkrules()
+    update_frozen_native_align()
 
     try:
         cmd_ = compile_cmd[:]
