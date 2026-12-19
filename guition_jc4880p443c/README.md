@@ -200,10 +200,6 @@ MicroPython's host never asks the C6 to start its Bluetooth controller, so BLE a
 
 lvgl_micropython can describe a board in a TOML file (`make.py --toml=...`, see `custom_board_and_toml_examples/`) instead of a board file. The TOML reader now recognises `DSIBus`. However, a TOML file cannot keep the result of a call such as `bus.allocate_framebuffer(...)`. Without that, it can only use the framework's default (partial) buffers, not the zero-copy ones. This build uses the board file.
 
-## Known issues
-
-- Each soft reset leaks about 512 bytes of internal RAM, left over from LVGL's draw threads.
-
 ## Not covered
 
 - **Audio.** There is no driver for the ES8311 codec. `machine.I2S` and `machine.I2C` are available. Pins: MCLK 13, BCLK 12, LRCK 10, DOUT 9, amplifier enable 11. The codec is on the touch I2C bus.
