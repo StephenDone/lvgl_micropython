@@ -67,6 +67,7 @@ The branch starts at upstream `main` (`d2d2646`, June 2026). The commits come in
 30. **SPI:** `machine.SPI.Bus` works on the ESP32-P4. Three fixes: the P4 gets an automatically chosen DMA channel; transfers longer than 4 bytes no longer hang; and the buses are released on soft reset, so a second `SPI.Bus()` after Ctrl-D no longer crashes.
 31. **This folder:** peripheral checklist and test scripts for the SD card, SPI, audio, Wi-Fi, header I/O and soft-reset RAM.
 32. **This folder:** the `hosted` module, built in with `USER_C_MODULE`: the C6's firmware version, and updating the C6 over the esp-hosted link. By Bitcoin3us, from MicroPythonOS.
+33. **Build:** no REPL on UART0 (`--enable-uart-repl=n`). The upstream P4 board runs one at 115200 baud, and all REPL output waited for it, so both USB ports were held to about 11 KB/s. Writes to an `mpremote mount` now reach 577 KB/s on the USB-Serial/JTAG port and 1.3 MB/s on the high-speed USB port.
 
 ## Building
 
@@ -86,6 +87,7 @@ python3 make.py esp32 \
     BOARD=ESP32_GENERIC_P4 BOARD_VARIANT=C6_WIFI \
     --flash-size=16 \
     --partition-size=$((0x37A000)) \
+    --enable-uart-repl=n \
     DISPLAY=st7701_dsi INDEV=gt911 \
     FROZEN_MANIFEST=guition_jc4880p443c/manifest.py \
     USER_C_MODULE=$PWD/guition_jc4880p443c/hosted/micropython.cmake \
@@ -99,6 +101,7 @@ python3 make.py esp32 \
 |---|---|
 | `BOARD=ESP32_GENERIC_P4 BOARD_VARIANT=C6_WIFI` | Wi-Fi and Bluetooth through the C6 over SDIO, using esp-hosted 2.7.0 |
 | `--flash-size=16` | The module has 16 MB of flash. `make.py` makes one app partition and a FAT `vfs` partition that fills the rest. |
+| `--enable-uart-repl=n` | No REPL on UART0 (CN2). The upstream P4 board turns one on at 115200 baud, and every byte of REPL output then waits for that UART, which holds both USB ports to about 11 KB/s. The REPLs on the two USB ports stay, and UART0 is free for `machine.UART(0)`. |
 | `--partition-size` | A fixed app partition of 0x37A000 bytes, about 100 KB more than the firmware needs. Without it, `make.py` fits the partition to the app, and every change in size moves the filesystem behind it, which wipes the filesystem. A build that outgrows the partition fails with "app partition is too small"; raise the size then. |
 | `DISPLAY=st7701_dsi INDEV=gt911` | Freezes the display and touch drivers |
 | `FROZEN_MANIFEST` | Freezes the board file |
@@ -121,7 +124,7 @@ python -m esptool --chip esp32p4 --port COM10 erase-flash
 python -m esptool --chip esp32p4 --port COM10 -b 921600 write-flash 0x0 lvgl_micropy_ESP32_GENERIC_P4-C6_WIFI-16.bin
 ```
 
-The merged image holds the bootloader, the partition table and the app. On first boot MicroPython formats the `vfs` partition. The REPL is on both USB ports; the P4's USB-Serial/JTAG port is the one that showed up as COM10 here.
+The merged image holds the bootloader, the partition table and the app. On first boot MicroPython formats the `vfs` partition. The REPL is on both USB ports, not on UART0. The P4's USB-Serial/JTAG port showed up as COM10 here, and the high-speed USB port as COM13. COM13 is faster for `mpremote mount` (reads up to 450 KB/s against 30 KB/s), but it disappears on every reset and cannot flash.
 
 To update without erasing, write only the merged image. The app partition has a fixed size, so the filesystem is kept. Coming from firmware with a different partition table, such as version 1 of this branch, the `vfs` partition moves and is formatted on the next boot; copy your files to the board again then.
 

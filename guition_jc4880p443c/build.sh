@@ -38,6 +38,10 @@ fi
 #                        binary: every change of its size moves the filesystem
 #                        behind it, which wipes it. A build that outgrows it fails
 #                        with "app partition is too small"; raise it then.
+# --enable-uart-repl=n   no REPL on UART0 (CN2). The upstream P4 board turns it
+#                        on at 115200 baud, and every byte of REPL output then
+#                        waits for that UART: about 11 KB/s on both USB ports.
+#                        The USB-Serial/JTAG and USB CDC REPLs stay.
 # DISPLAY, INDEV         freeze the st7701_dsi and gt911 drivers
 # FROZEN_MANIFEST        freezes the board file (manifest.py)
 # USER_C_MODULE          the `hosted` module (hosted/): the C6's firmware
@@ -50,6 +54,7 @@ python3 make.py esp32 \
     BOARD=ESP32_GENERIC_P4 BOARD_VARIANT=C6_WIFI \
     --flash-size=16 \
     --partition-size=$((0x37A000)) \
+    --enable-uart-repl=n \
     DISPLAY=st7701_dsi INDEV=gt911 \
     FROZEN_MANIFEST="$HERE/manifest.py" \
     USER_C_MODULE="$HERE/hosted/micropython.cmake" \

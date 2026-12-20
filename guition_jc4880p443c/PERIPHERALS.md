@@ -16,11 +16,11 @@ What works with this firmware, peripheral by peripheral. Pins and wiring come fr
 | 9 | Battery voltage | Needs a battery | ADC on GPIO53 through a 68K/100K divider. With no battery it reads anything from 2.9 to 4.2 V. Test: `tests/board_io.py` |
 | 10 | BOOT button | Working | GPIO35, reads 0 when pressed (needs the internal pull-up). Test: `tests/board_io.py` `boot_button()` |
 | 11 | UART1: J5 (TTL) and J4 (RS-485) | To do | GPIO26/27 according to third-party notes, not on the schematic sheets we have |
-| 12 | UART0 on CN2 | To do | GPIO37/38, the boot log console |
+| 12 | UART0 on CN2 | To do | GPIO37/38. Carries the boot log only: the firmware has no REPL on it (`--enable-uart-repl=n`), so it is free for `machine.UART(0)` |
 | 13 | External I2C (CN3, JP1) | Working | The board's own bus (GPIO7/8), shared with touch and the codec. Scan finds 0x14/0x5D (touch) and 0x18 (codec). Test: `tests/board_io.py`. CN3 pins (silkscreen and schematic): GND, 3V3, SCL, SDA. **Not STEMMA QT compatible:** a STEMMA QT plug fits but goes in fully reversed (yellow on GND, black on SDA). Re-pin the board end to black, red, yellow, blue, left to right |
 | 14 | Hardware SPI (JP1) | Working | `machine.SPI.Bus(host=1 or 2, ...)` and `machine.SPI.Device(...)`. Loopback OK on both hosts at 10 and 20 MHz, and across soft resets. Needed three driver fixes (DMA channel, transfers over 4 bytes, soft reset). Test: `tests/spi.py` |
 | 15 | GPIO, UART, PWM, ADC on JP1 | Working | Loopback with JP1 pin 13 (GPIO49) jumpered to pin 11 (GPIO50): GPIO, UART1 and UART2 at 115200, PWM 10 kHz at 25%, ADC 0.00/3.40 V. Test: `tests/header_io.py` |
-| 16 | USB high-speed OTG (USB3 port) | Partly | As a device it gives MicroPython's REPL (TinyUSB CDC, `303A:4001`). mpremote works on it, but copies run at about 9 KB/s, and the port disappears on every reset, so it cannot be used for flashing. Host mode not tried |
+| 16 | USB high-speed OTG (USB3 port) | Partly | As a device it gives MicroPython's REPL (TinyUSB CDC, `303A:4001`). mpremote works on it and is the faster port for `mpremote mount`: reads up to 450 KB/s, writes up to 1.3 MB/s. But the port disappears on every reset, so it cannot be used for flashing. Host mode not tried |
 | 17 | Camera (MIPI-CSI) | To do | No driver. Pinout and sensors unknown |
 | 18 | JPEG and H.264 hardware codecs | Optional | Not looked at yet |
 
