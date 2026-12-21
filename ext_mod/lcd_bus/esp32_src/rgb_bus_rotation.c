@@ -319,21 +319,29 @@
             uint32_t x_end, uint32_t y_end, uint32_t dst_width, uint32_t dst_height,
             uint32_t bytes_per_pixel, uint8_t rotate, uint8_t rgb565_dither)
     {
+	// Be consistent with using end exclusive co-ordinates
+	x_end += 1;
+	y_end += 1;
+
+	// Now...
+	// start points should always be compared with width/height -1
+	// end points should be compared with width/height
+
         if (rotate == RGB_BUS_ROTATION_0) {
-            rotate0(src, dst, MIN(x_start, dst_width), MIN(y_start, dst_height),
+            rotate0(src, dst, MIN(x_start, dst_width-1), MIN(y_start, dst_height-1),
                     MIN(x_end, dst_width), MIN(y_end, dst_height),
                     dst_width, dst_height, bytes_per_pixel, rgb565_dither);
         } else {
-            y_end += 1; // removes black lines between blocks
+//            y_end += 1; // removes black lines between blocks
             if (rotate == RGB_BUS_ROTATION_90 || rotate == RGB_BUS_ROTATION_270) {
-                x_start = MIN(x_start, dst_height);
+                x_start = MIN(x_start, dst_height-1); // tweak
                 x_end = MIN(x_end, dst_height);
-                y_start = MIN(y_start, dst_width);
+                y_start = MIN(y_start, dst_width-1); // tweak
                 y_end = MIN(y_end, dst_width);
             } else {
-                x_start = MIN(x_start, dst_width);
+                x_start = MIN(x_start, dst_width-1); // tweak
                 x_end = MIN(x_end, dst_width);
-                y_start = MIN(y_start, dst_height);
+                y_start = MIN(y_start, dst_height-1); // tweak
                 y_end = MIN(y_end, dst_height);
             }
 
@@ -356,9 +364,13 @@
     {
         dst += ((y_start * dst_width + x_start) * bytes_per_pixel);
         if(x_start == 0 && x_end == (dst_width - 1) && !rgb565_dither) {
-            memcpy(dst, src, dst_width * (y_end - y_start + 1) * bytes_per_pixel);
+//            memcpy(dst, src, dst_width * (y_end - y_start + 1) * bytes_per_pixel);
+// Change to end exclusive
+            memcpy(dst, src, dst_width * (y_end - y_start) * bytes_per_pixel);
         } else {
-            uint32_t src_bytes_per_line = (x_end - x_start + 1) * bytes_per_pixel;
+//            uint32_t src_bytes_per_line = (x_end - x_start + 1) * bytes_per_pixel;
+// Change to end exclusive
+            uint32_t src_bytes_per_line = (x_end - x_start) * bytes_per_pixel;
             uint32_t dst_bytes_per_line = dst_width * bytes_per_pixel;
 
             if (rgb565_dither) {
@@ -387,7 +399,9 @@
         uint32_t i;
         uint32_t j;
 
-        uint32_t src_bytes_per_line = x_end - x_start + 1;
+//        uint32_t src_bytes_per_line = x_end - x_start + 1;
+// Change to end exclusive
+        uint32_t src_bytes_per_line = x_end - x_start;
         uint32_t offset = y_start * src_bytes_per_line + x_start;
 
         switch (rotate) {
@@ -447,7 +461,10 @@
         uint32_t i;
         uint32_t j;
 
-        uint32_t src_bytes_per_line = x_end - x_start + 1;
+//        uint32_t src_bytes_per_line = x_end - x_start + 1;
+// Change to end exclusive
+// Also, this variable is not well named. It is src_uint16s_per_line. See copy_16bpp call pointer arithmetic.
+        uint32_t src_bytes_per_line = x_end - x_start;
         uint32_t offset = y_start * src_bytes_per_line + x_start;
 
         if (rgb565_dither) {
@@ -525,7 +542,8 @@
                             src++;
                             i--;
                         }
-                        src++;
+// What's that doing there ???
+//                        src++;
                 }
                     break;
 
