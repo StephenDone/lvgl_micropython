@@ -29,6 +29,7 @@
     #include "py/objarray.h"
     #include "py/binary.h"
     #include "py/objint.h"
+    #include "py/smallint.h"
     #include "py/objstr.h"
     #include "py/objtype.h"
     #include "py/objexcept.h"
@@ -149,6 +150,10 @@
         self->base.type = &mp_lcd_rgb_bus_type;
 
         self->callback = mp_const_none;
+        self->refresh_callback = mp_const_none;
+        self->refresh_every = 1;
+        self->refresh_count = 0;
+        self->refresh_pending = false;
 
         self->rgb565_dither = (uint8_t)args[ARG_rgb565_dither].u_bool;
 
@@ -257,6 +262,7 @@
         LCD_DEBUG_PRINT("rgb_del(self)\n")
 
         mp_lcd_rgb_bus_obj_t *self = (mp_lcd_rgb_bus_obj_t *)obj;
+        self->refresh_callback = mp_const_none;
 
         if (self->panel_handle != NULL) {
             rgb_bus_lock_acquire(&self->tx_color_lock, -1);
@@ -387,6 +393,14 @@
         self->panel_io_config.flags.fb_in_psram = 1;
         self->panel_io_config.flags.double_fb = 1;
 
+        // Feed the panel from two small buffers in internal RAM instead of
+        // straight from the frame buffer. PSRAM can't always keep up while
+        // LVGL is drawing, and then the picture shifts sideways. The number
+        // of lines has to divide the height.
+        uint16_t bounce_lines = 10;
+        while (height % bounce_lines != 0) bounce_lines--;
+        self->panel_io_config.bounce_buffer_size_px = (size_t)width * bounce_lines;
+
         rgb_bus_lock_init(&self->copy_lock);
         rgb_bus_lock_init(&self->tx_color_lock);
         rgb_bus_event_init(&self->copy_task_exit);
@@ -458,12 +472,67 @@
         return LCD_OK;
     }
 
+    static mp_obj_t rgb_bus_run_refresh_callback(mp_obj_t obj)
+    {
+        mp_lcd_rgb_bus_obj_t *self = (mp_lcd_rgb_bus_obj_t *)obj;
+        mp_obj_t callback = self->refresh_callback;
+        self->refresh_pending = false;
+
+        if (callback != mp_const_none) {
+            // the same clock and range as time.ticks_ms()
+            mp_call_function_1(callback, MP_OBJ_NEW_SMALL_INT(self->refresh_ms & (MICROPY_PY_TIME_TICKS_PERIOD - 1)));
+        }
+
+        return mp_const_none;
+    }
+
+    MP_DEFINE_CONST_FUN_OBJ_1(rgb_bus_run_refresh_callback_obj, rgb_bus_run_refresh_callback);
+
+
+    // register_refresh_callback(callback, every=1)
+    // Schedules callback(ms) at the start of every panel refresh, or every
+    // second, third... one. ms is the time of the refresh, as time.ticks_ms().
+    // What is drawn from the callback is shown at the next refresh, if it is
+    // finished by then. None removes the callback.
+    static mp_obj_t rgb_bus_register_refresh_callback(size_t n_args, const mp_obj_t *args)
+    {
+        mp_lcd_rgb_bus_obj_t *self = (mp_lcd_rgb_bus_obj_t *)MP_OBJ_TO_PTR(args[0]);
+        mp_int_t every = n_args > 2 ? mp_obj_get_int(args[2]) : 1;
+
+        if (every < 1) mp_raise_ValueError(MP_ERROR_TEXT("every must be 1 or more"));
+
+        self->refresh_every = (uint32_t)every;
+        self->refresh_callback = args[1];
+
+        return mp_const_none;
+    }
+
+    static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(rgb_bus_register_refresh_callback_obj, 2, 3, rgb_bus_register_refresh_callback);
+
+
+    // the methods all the busses have, and register_refresh_callback
+    static const mp_rom_map_elem_t rgb_bus_locals_dict_table[] = {
+        { MP_ROM_QSTR(MP_QSTR_get_lane_count),            MP_ROM_PTR(&mp_lcd_bus_get_lane_count_obj)          },
+        { MP_ROM_QSTR(MP_QSTR_allocate_framebuffer),      MP_ROM_PTR(&mp_lcd_bus_allocate_framebuffer_obj)    },
+        { MP_ROM_QSTR(MP_QSTR_free_framebuffer),          MP_ROM_PTR(&mp_lcd_bus_free_framebuffer_obj)        },
+        { MP_ROM_QSTR(MP_QSTR_register_callback),         MP_ROM_PTR(&mp_lcd_bus_register_callback_obj)       },
+        { MP_ROM_QSTR(MP_QSTR_register_refresh_callback), MP_ROM_PTR(&rgb_bus_register_refresh_callback_obj)  },
+        { MP_ROM_QSTR(MP_QSTR_tx_param),                  MP_ROM_PTR(&mp_lcd_bus_tx_param_obj)                },
+        { MP_ROM_QSTR(MP_QSTR_tx_color),                  MP_ROM_PTR(&mp_lcd_bus_tx_color_obj)                },
+        { MP_ROM_QSTR(MP_QSTR_rx_param),                  MP_ROM_PTR(&mp_lcd_bus_rx_param_obj)                },
+        { MP_ROM_QSTR(MP_QSTR_init),                      MP_ROM_PTR(&mp_lcd_bus_init_obj)                    },
+        { MP_ROM_QSTR(MP_QSTR_deinit),                    MP_ROM_PTR(&mp_lcd_bus_deinit_obj)                  },
+        { MP_ROM_QSTR(MP_QSTR___del__),                   MP_ROM_PTR(&mp_lcd_bus_deinit_obj)                  }
+    };
+
+    static MP_DEFINE_CONST_DICT(rgb_bus_locals_dict, rgb_bus_locals_dict_table);
+
     MP_DEFINE_CONST_OBJ_TYPE(
         mp_lcd_rgb_bus_type,
         MP_QSTR_RGBBus,
         MP_TYPE_FLAG_NONE,
         make_new, mp_lcd_rgb_bus_make_new,
-        locals_dict, (mp_obj_dict_t *)&mp_lcd_bus_locals_dict
+        locals_dict, (mp_obj_dict_t *)&rgb_bus_locals_dict
     );
 
 #else

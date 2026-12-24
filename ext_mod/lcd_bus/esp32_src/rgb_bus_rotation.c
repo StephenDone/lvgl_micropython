@@ -18,6 +18,7 @@
     #include "rom/ets_sys.h"
     #include "esp_system.h"
     #include "esp_cpu.h"
+    #include "esp_timer.h"
 
     #include "esp_lcd_panel_ops.h"
 
@@ -147,7 +148,150 @@
                         uint32_t bytes_per_pixel, uint8_t rotate, uint8_t rgb565_dither);
 
 
-    static bool rgb_bus_trans_done_cb(esp_lcd_panel_handle_t panel,
+    // The areas of the frame buffer written in one update, in panel
+    // coordinates with exclusive ends. The next update goes to the other frame
+    // buffer, which needs these areas copied to it.
+    #define DIRTY_MAX  (32)
+
+    typedef struct {
+        uint32_t x_start;
+        uint32_t y_start;
+        uint32_t x_end;
+        uint32_t y_end;
+    } dirty_area_t;
+
+    typedef struct {
+        dirty_area_t areas[DIRTY_MAX];
+        uint32_t count;
+        bool full;  // too many areas: copy the whole frame
+    } dirty_list_t;
+
+
+    // Takes the same end-inclusive LVGL coordinates as copy_pixels()
+    static void dirty_add(dirty_list_t *dirty, uint32_t x_start, uint32_t y_start,
+                          uint32_t x_end, uint32_t y_end, uint32_t width, uint32_t height,
+                          uint8_t rotate)
+    {
+        if (dirty->full) return;
+
+        bool swap_xy = rotate == RGB_BUS_ROTATION_90 || rotate == RGB_BUS_ROTATION_270;
+        x_end = MIN(x_end + 1, swap_xy ? height : width);
+        y_end = MIN(y_end + 1, swap_xy ? width : height);
+        if (x_start >= x_end || y_start >= y_end) return;
+
+        dirty_area_t a;
+
+        switch (rotate) {
+            case RGB_BUS_ROTATION_90:
+                a = (dirty_area_t){ y_start, height - x_end, y_end, height - x_start };
+                break;
+            case RGB_BUS_ROTATION_180:
+                a = (dirty_area_t){ width - x_end, height - y_end, width - x_start, height - y_start };
+                break;
+            case RGB_BUS_ROTATION_270:
+                a = (dirty_area_t){ width - y_end, x_start, width - y_start, x_end };
+                break;
+            default:
+                a = (dirty_area_t){ x_start, y_start, x_end, y_end };
+                break;
+        }
+
+        // LVGL sends a large area as a run of adjoining strips: join them up
+        if (dirty->count > 0) {
+            dirty_area_t *last = &dirty->areas[dirty->count - 1];
+
+            if (a.x_start == last->x_start && a.x_end == last->x_end &&
+                    (a.y_start == last->y_end || a.y_end == last->y_start)) {
+                last->y_start = MIN(last->y_start, a.y_start);
+                last->y_end = MAX(last->y_end, a.y_end);
+                return;
+            }
+            if (a.y_start == last->y_start && a.y_end == last->y_end &&
+                    (a.x_start == last->x_end || a.x_end == last->x_start)) {
+                last->x_start = MIN(last->x_start, a.x_start);
+                last->x_end = MAX(last->x_end, a.x_end);
+                return;
+            }
+        }
+
+        if (dirty->count == DIRTY_MAX) {
+            dirty->full = true;
+        } else {
+            dirty->areas[dirty->count++] = a;
+        }
+    }
+
+
+    static void dirty_reset(dirty_list_t *dirty)
+    {
+        dirty->count = 0;
+        dirty->full = false;
+    }
+
+
+    // Brings dst, the frame buffer about to be shown, up to date with src, the
+    // one on the panel: copies the areas in old (changed in the last update)
+    // except where they are in new (already drawn to dst in this update).
+    // Empties old.
+    static void dirty_copy(dirty_list_t *old, const dirty_list_t *new, uint8_t *dst, const uint8_t *src,
+                           uint32_t width, uint32_t height, uint32_t bytes_per_pixel)
+    {
+        uint32_t bytes_per_line = width * bytes_per_pixel;
+
+        if (old->full) {
+            old->areas[0] = (dirty_area_t){ 0, 0, width, height };
+            old->count = 1;
+        }
+
+        for (uint32_t i = 0; i < old->count; i++) {
+            const dirty_area_t *a = &old->areas[i];
+            uint32_t y_end;
+
+            // Take the area in bands of lines that all cross the same new areas
+            for (uint32_t y = a->y_start; y < a->y_end; y = y_end) {
+                y_end = a->y_end;
+                for (uint32_t n = 0; n < new->count; n++) {
+                    const dirty_area_t *b = &new->areas[n];
+                    if (b->y_start > y) y_end = MIN(y_end, b->y_start);
+                    else if (b->y_end > y) y_end = MIN(y_end, b->y_end);
+                }
+
+                uint32_t x = a->x_start;
+                while (x < a->x_end) {
+                    // x to x_end is the next stretch to copy, skip_to is where
+                    // the new area that ends it finishes
+                    uint32_t x_end = a->x_end;
+                    uint32_t skip_to = a->x_end;
+                    for (uint32_t n = 0; n < new->count; n++) {
+                        const dirty_area_t *b = &new->areas[n];
+                        if (b->y_start > y || b->y_end <= y || b->x_end <= x) continue;
+                        uint32_t from = MAX(b->x_start, x);
+                        if (from < x_end) {
+                            x_end = from;
+                            skip_to = b->x_end;
+                        }
+                    }
+
+                    uint32_t offset = y * bytes_per_line + x * bytes_per_pixel;
+                    uint32_t size = (x_end - x) * bytes_per_pixel;
+                    if (size > 0) {
+                        for (uint32_t line = y; line < y_end; line++, offset += bytes_per_line) {
+                            memcpy(dst + offset, src + offset, size);
+                        }
+                    }
+                    x = skip_to;
+                }
+            }
+        }
+
+        dirty_reset(old);
+    }
+
+
+    // Called when the last lines of a frame have been copied to the bounce
+    // buffer. From here on the panel is fed from the frame buffer last passed
+    // to esp_lcd_panel_draw_bitmap(), and the other one is free.
+    static bool rgb_bus_frame_done_cb(esp_lcd_panel_handle_t panel,
                                     const esp_lcd_rgb_panel_event_data_t *edata, void *user_ctx)
     {
         LCD_UNUSED(edata);
@@ -162,6 +306,20 @@
             rgb_bus_event_set_from_isr(&self->swap_bufs);
         }
 
+        if (self->refresh_callback != mp_const_none && ++self->refresh_count >= self->refresh_every) {
+            self->refresh_count = 0;
+            self->refresh_ms = (uint32_t)(esp_timer_get_time() / 1000);
+            // one at a time, so a busy main thread doesn't fill the scheduler's queue
+            if (!self->refresh_pending) {
+                self->refresh_pending = true;
+                if (mp_sched_schedule(MP_OBJ_FROM_PTR(&rgb_bus_run_refresh_callback_obj), MP_OBJ_FROM_PTR(self))) {
+                    mp_hal_wake_main_task_from_isr();
+                } else {
+                    self->refresh_pending = false;
+                }
+            }
+        }
+
         return false;
     }
 
@@ -171,7 +329,7 @@
 
         mp_lcd_rgb_bus_obj_t *self = (mp_lcd_rgb_bus_obj_t *)self_in;
 
-        esp_lcd_rgb_panel_event_callbacks_t callbacks = { .on_vsync = rgb_bus_trans_done_cb };
+        esp_lcd_rgb_panel_event_callbacks_t callbacks = { .on_frame_buf_complete = rgb_bus_frame_done_cb };
 
         self->init_err = esp_lcd_new_rgb_panel(&self->panel_io_config, &self->panel_handle);
         if (self->init_err != 0) {
@@ -208,6 +366,11 @@
 
         uint8_t *idle_fb;
         bool last_update;
+        dirty_list_t dirty[2];  // this update and the last one
+        dirty_list_t *new = &dirty[0];
+        dirty_list_t *old = &dirty[1];
+        dirty_reset(new);
+        dirty_reset(old);
 
         uint8_t bytes_per_pixel = self->bytes_per_pixel;
         rgb_bus_lock_acquire(&self->copy_lock, -1);
@@ -224,12 +387,21 @@
 
             idle_fb = self->idle_fb;
 
+            // The list of new areas may overflow here, and dirty_copy() can't
+            // work around areas that aren't listed: copy before that
+            if (new->count == DIRTY_MAX && (old->count > 0 || old->full)) {
+                dirty_copy(old, new, idle_fb, self->active_fb,
+                           self->width, self->height, bytes_per_pixel);
+            }
+
             copy_pixels(
                 (void *)idle_fb, (void *)self->partial_buf,
                 self->x_start, self->y_start,
                 self->x_end, self->y_end,
                 self->width, self->height,
                 bytes_per_pixel, self->rotation, self->rgb565_dither);
+            dirty_add(new, self->x_start, self->y_start, self->x_end, self->y_end,
+                      self->width, self->height, self->rotation);
 
             rgb_bus_lock_release(&self->tx_color_lock);
 
@@ -264,21 +436,27 @@
             }
 
             if (last_update) {
+                dirty_copy(old, new, idle_fb, self->active_fb,
+                           self->width, self->height, bytes_per_pixel);
+
+                // cleared first, so a swap straight after the call isn't missed
+                rgb_bus_event_clear(&self->swap_bufs);
                 mp_lcd_err_t ret = esp_lcd_panel_draw_bitmap(
                     self->panel_handle,
                     0,
                     0,
-                    self->width - 1,
-                    self->height - 1,
+                    self->width,   // ends are exclusive: with height - 1 the
+                    self->height,  // last line is not written back from the cache
                     idle_fb
                 );
 
                 if (ret != 0) {
                     mp_printf(&mp_plat_print, "esp_lcd_panel_draw_bitmap error (%d)\n", ret);
                 } else {
-                    rgb_bus_event_clear(&self->swap_bufs);
                     rgb_bus_event_wait(&self->swap_bufs);
-                    memcpy(self->idle_fb, self->active_fb, self->width * self->height * bytes_per_pixel);
+                    dirty_list_t *temp = old;
+                    old = new;
+                    new = temp;
                 }
             }
 
@@ -363,7 +541,7 @@
                 uint32_t dst_height, uint8_t bytes_per_pixel, uint8_t rgb565_dither)
     {
         dst += ((y_start * dst_width + x_start) * bytes_per_pixel);
-        if(x_start == 0 && x_end == (dst_width - 1) && !rgb565_dither) {
+        if(x_start == 0 && x_end == dst_width && !rgb565_dither) {
 //            memcpy(dst, src, dst_width * (y_end - y_start + 1) * bytes_per_pixel);
 // Change to end exclusive
             memcpy(dst, src, dst_width * (y_end - y_start) * bytes_per_pixel);
@@ -454,6 +632,28 @@
     }
 
 
+    // Writes one line of dst from left to right, taking every step'th pixel of
+    // src. Frame buffers are in PSRAM, where one 32-bit write is faster than
+    // two 16-bit ones.
+    typedef uint32_t __attribute__((may_alias)) pixel_pair_t;
+
+    __attribute__((always_inline))
+    static inline void copy_line_16bpp(const uint16_t *from, int32_t step, uint16_t *to, uint32_t count)
+    {
+        if (count > 0 && ((uintptr_t)to & 2)) {
+            *to++ = *from;
+            from += step;
+            count--;
+        }
+        for (; count >= 2; count -= 2) {
+            *(pixel_pair_t *)to = from[0] | ((uint32_t)from[step] << 16);
+            from += 2 * step;
+            to += 2;
+        }
+        if (count > 0) *to = *from;
+    }
+
+
     void rotate_16bpp(uint16_t *src, uint16_t *dst, uint32_t x_start, uint32_t y_start,
                     uint32_t x_end, uint32_t y_end, uint32_t dst_width, uint32_t dst_height,
                     uint8_t rotate, uint8_t rgb565_dither)
@@ -518,43 +718,36 @@
                     break;
             }
         } else {
+            // Each case writes along the lines of dst, which is in PSRAM: going
+            // down its columns touches a new cache line every pixel
+            uint32_t src_width = x_end - x_start;
+            uint32_t src_height = y_end - y_start;
+
+            LCD_UNUSED(i);
+            LCD_UNUSED(j);
+
             switch (rotate) {
                 case RGB_BUS_ROTATION_90:
-                    for (uint32_t y = y_start; y < y_end; y++) {
-                        for (uint32_t x = x_start; x < x_end; x++) {
-                            i = y * src_bytes_per_line + x - offset;
-                            j = (dst_height - 1 - x) * dst_width + y;
-                            copy_16bpp(src + i, dst + j);
-                        }
+                    for (uint32_t x = x_start; x < x_end; x++) {
+                        copy_line_16bpp(src + (x - x_start), src_width,
+                                        dst + (dst_height - 1 - x) * dst_width + y_start, src_height);
                     }
                     break;
 
                 // MIRROR_X MIRROR_Y
                 case RGB_BUS_ROTATION_180:
-                    LCD_UNUSED(j);
-                    LCD_UNUSED(src_bytes_per_line);
-                    LCD_UNUSED(offset);
-
                     for (uint32_t y = y_start; y < y_end; y++) {
-                        i = (dst_height - 1 - y) * dst_width + (dst_width - 1 - x_start);
-                        for (uint32_t x = x_start; x < x_end; x++) {
-                            copy_16bpp(src, dst + i);
-                            src++;
-                            i--;
-                        }
-// What's that doing there ???
-//                        src++;
-                }
+                        copy_line_16bpp(src + src_width - 1, -1,
+                                        dst + (dst_height - 1 - y) * dst_width + dst_width - x_end, src_width);
+                        src += src_width;
+                    }
                     break;
 
                 // SWAP_XY   MIRROR_X
                 case RGB_BUS_ROTATION_270:
-                    for (uint32_t y = y_start; y < y_end; y++) {
-                        for (uint32_t x = x_start; x < x_end; x++) {
-                            i = y * src_bytes_per_line + x - offset;
-                            j = (x * dst_width + dst_width - 1 - y);
-                            copy_16bpp(src + i, dst + j);
-                        }
+                    for (uint32_t x = x_start; x < x_end; x++) {
+                        copy_line_16bpp(src + (src_height - 1) * src_width + (x - x_start), -(int32_t)src_width,
+                                        dst + x * dst_width + dst_width - y_end, src_height);
                     }
                     break;
 

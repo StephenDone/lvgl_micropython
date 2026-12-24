@@ -114,6 +114,12 @@
 
             TaskHandle_t copy_task_handle;
 
+            mp_obj_t refresh_callback;
+            uint32_t refresh_every;
+            uint32_t refresh_count;
+            uint32_t refresh_ms;
+            volatile bool refresh_pending;
+
             mp_lcd_err_t init_err;
             mp_rom_error_text_t init_err_msg;
 
@@ -136,6 +142,8 @@
         void rgb_bus_lock_release_from_isr(rgb_bus_lock_t *lock);
 
         void rgb_bus_copy_task(void *self_in);
+
+        extern const mp_obj_fun_builtin_fixed_t rgb_bus_run_refresh_callback_obj;
 
         extern const mp_obj_type_t mp_lcd_rgb_bus_type;
 

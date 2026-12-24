@@ -36,8 +36,15 @@ class TaskHandler(object):
         duration=33,
         timer_id=_default_timer_id,
         max_scheduled=2,
-        exception_hook=_default_exception_hook
+        exception_hook=_default_exception_hook,
+        refresh_bus=None,
+        refreshes=1
     ):
+        # refresh_bus: an lcd_bus.RGBBus (ESP32). LVGL then runs in step with
+        # the panel instead of from a timer: once every `refreshes` refreshes,
+        # with its clock set to the time of the refresh. Animations are only
+        # even if everything LVGL does fits in that time. duration and timer_id
+        # are not used.
         if TaskHandler._current_instance is not None:
             self.__dict__.update(TaskHandler._current_instance.__dict__)
         else:
@@ -51,20 +58,29 @@ class TaskHandler(object):
             self.duration = duration
             self.exception_hook = exception_hook
 
-            self._timer = Timer(timer_id)
-
             # Allocation occurs here
             self._task_handler_ref = self._task_handler
             self.max_scheduled = max_scheduled
 
             self._start_time = time.ticks_ms()  # NOQA
-            self._timer.init(
-                mode=Timer.PERIODIC,
-                period=self.duration,
-                callback=self._timer_cb
-            )
             self._scheduled = 0
             self._running = False
+            self._refresh_bus = refresh_bus
+
+            if refresh_bus is None:
+                self._timer = Timer(timer_id)
+                self._timer.init(
+                    mode=Timer.PERIODIC,
+                    period=self.duration,
+                    callback=self._timer_cb
+                )
+            else:
+                self._timer = None
+                # The refreshes set the pace: animate and draw on every run
+                lv.display_get_default().get_refr_timer().set_period(1)
+                lv.anim_get_timer().set_period(1)
+                refresh_bus.register_refresh_callback(
+                    self._refresh_cb, refreshes)
 
     def add_event_cb(self, callback, event, user_data=_DefaultUserData):
         for i, (cb, evt, data) in enumerate(self._callbacks):
@@ -88,7 +104,10 @@ class TaskHandler(object):
                 break
 
     def deinit(self):
-        self._timer.deinit()
+        if self._timer is None:
+            self._refresh_bus.register_refresh_callback(None)
+        else:
+            self._timer.deinit()
         TaskHandler._current_instance = None
 
     def disable(self):
@@ -101,7 +120,7 @@ class TaskHandler(object):
     def is_running(cls):
         return cls._current_instance is not None
 
-    def _task_handler(self, _):
+    def _task_handler(self, now):
         try:
             self._scheduled -= 1
 
@@ -126,7 +145,11 @@ class TaskHandler(object):
                         else:
                             sys.print_exception(err)  # NOQA
 
-                stop_time = time.ticks_ms()  # NOQA
+                # This is the only place that advances LVGL's clock. The time is
+                # measured from the previous call, so it stays right when timer
+                # callbacks are late or dropped. Don't call lv.tick_inc anywhere
+                # else, or the same time gets counted twice.
+                stop_time = time.ticks_ms() if now is None else now  # NOQA
 
                 ticks_diff = time.ticks_diff(stop_time, self._start_time)  # NOQA
                 self._start_time = stop_time
@@ -134,7 +157,6 @@ class TaskHandler(object):
 
                 if run_update:
                     lv.task_handler()
-                    start_time = time.ticks_ms()  # NOQA
 
                     for cb, evt, data in self._callbacks:
                         if not evt & TASK_HANDLER_FINISHED:
@@ -151,10 +173,6 @@ class TaskHandler(object):
                             else:
                                 sys.print_exception(err)  # NOQA
 
-                    stop_time = time.ticks_ms()  # NOQA
-                    ticks_diff = time.ticks_diff(stop_time, start_time)  # NOQA
-                    lv.tick_inc(ticks_diff)
-
                 self._running = False
 
         except Exception as e:
@@ -163,14 +181,20 @@ class TaskHandler(object):
             if self.exception_hook:
                 self.exception_hook(e)
 
+    def _refresh_cb(self, now):
+        if self._running or self._scheduled >= self.max_scheduled:
+            return
+
+        self._scheduled += 1
+        self._task_handler(now)
+
     def _timer_cb(self, _):
-        lv.tick_inc(self.duration)
         if self._running:
             return
 
         if self._scheduled < self.max_scheduled:
             try:
-                micropython.schedule(self._task_handler_ref, 0)
+                micropython.schedule(self._task_handler_ref, None)
                 self._scheduled += 1
             except:  # NOQA
                 pass
